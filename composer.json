@@ -1,0 +1,19 @@
+{
+    "name": "paper-leaf/papertrail-wordpress-agent",
+    "description": "WordPress plugin that connects a site to PaperTrail over an authenticated REST API.",
+    "type": "wordpress-plugin",
+    "license": "proprietary",
+    "require": {
+        "php": ">=7.4"
+    },
+    "require-dev": {
+        "phpunit/phpunit": "^11.5"
+    },
+    "scripts": {
+        "test": "phpunit"
+    },
+    "config": {
+        "optimize-autoloader": true,
+        "sort-packages": true
+    }
+}

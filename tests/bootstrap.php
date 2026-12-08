@@ -1,0 +1,117 @@
+<?php
+/**
+ * PHPUnit bootstrap.
+ *
+ * These tests exercise the plugin's pure logic (token parsing, the token guard,
+ * and the package builder) without a full WordPress install. We define just
+ * enough of the WordPress surface for includes/rest.php to load and for the
+ * functions under test to run.
+ */
+
+require_once __DIR__ . '/../vendor/autoload.php';
+
+// rest.php bails unless ABSPATH is defined.
+define('ABSPATH', __DIR__ . '/');
+
+// Namespace constant used by the route registrations in rest.php.
+if (! defined('PAPERTRAIL_WP_AGENT_REST_NAMESPACE')) {
+    define('PAPERTRAIL_WP_AGENT_REST_NAMESPACE', 'papertrail/v1');
+}
+
+// register_activation_hook() in rest.php references this at load time.
+if (! defined('PAPERTRAIL_WP_AGENT_FILE')) {
+    define('PAPERTRAIL_WP_AGENT_FILE', __DIR__ . '/../papertrail-wordpress-agent.php');
+}
+
+// The option name the token guard reads.
+if (! defined('PAPERTRAIL_WP_AGENT_TOKEN_OPTION')) {
+    define('PAPERTRAIL_WP_AGENT_TOKEN_OPTION', 'papertrail_wordpress_agent_token');
+}
+
+/**
+ * Option store the stubbed get_option() reads from. Tests set this directly.
+ *
+ * @var array<string, mixed>
+ */
+$GLOBALS['papertrail_test_options'] = [];
+
+// --- Minimal WordPress stubs -------------------------------------------------
+
+function add_action(...$args) {}
+function register_activation_hook(...$args) {}
+function register_deactivation_hook(...$args) {}
+
+function __($text, $domain = 'default')
+{
+    return $text;
+}
+
+function get_option($name, $default = false)
+{
+    return array_key_exists($name, $GLOBALS['papertrail_test_options'])
+        ? $GLOBALS['papertrail_test_options'][$name]
+        : $default;
+}
+
+function wp_strip_all_tags($string)
+{
+    return trim(strip_tags((string) $string));
+}
+
+/**
+ * Stand-in for WP_Error that records just what the tests assert on.
+ */
+class WP_Error
+{
+    public $code;
+    public $message;
+    public $data;
+
+    public function __construct($code = '', $message = '', $data = '')
+    {
+        $this->code    = $code;
+        $this->message = $message;
+        $this->data    = $data;
+    }
+
+    public function get_error_code()
+    {
+        return $this->code;
+    }
+
+    public function get_error_data()
+    {
+        return $this->data;
+    }
+}
+
+/**
+ * Stand-in for WP_REST_Request. Headers are normalized the way WordPress does
+ * it (lowercased, dashes to underscores) so get_header('papertrail_token') and
+ * get_header('authorization') resolve regardless of input casing.
+ */
+class WP_REST_Request
+{
+    private $headers = [];
+
+    public function __construct(array $headers = [])
+    {
+        foreach ($headers as $key => $value) {
+            $this->headers[$this->normalize($key)] = $value;
+        }
+    }
+
+    public function get_header($key)
+    {
+        $key = $this->normalize($key);
+
+        return $this->headers[$key] ?? null;
+    }
+
+    private function normalize($key)
+    {
+        return str_replace('-', '_', strtolower((string) $key));
+    }
+}
+
+require_once __DIR__ . '/../includes/rest.php';
