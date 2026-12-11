@@ -11,7 +11,7 @@ jobs:
     strategy:
       matrix:
         # Lint against the minimum supported PHP (Requires PHP: 7.4) and newer.
-        php: ['7.4', '8.2', '8.4']
+        php: ['7.4', '8.2', '8.4', '8.5', '8.6']
     name: Lint (PHP ${{ matrix.php }})
     steps:
       - uses: actions/checkout@v4
@@ -27,7 +27,7 @@ jobs:
     strategy:
       matrix:
         # PHPUnit 11 requires PHP 8.2+. The plugin itself still targets 7.4 (see lint).
-        php: ['8.2', '8.4']
+        php: ['8.2', '8.4', '8.5', '8.6']
     name: PHPUnit (PHP ${{ matrix.php }})
     steps:
       - uses: actions/checkout@v4
