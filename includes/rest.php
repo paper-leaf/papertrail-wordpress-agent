@@ -83,16 +83,7 @@ function papertrail_wordpress_agent_check_token(WP_REST_Request $request)
         );
     }
 
-    // Preferred: the custom header PaperTrail sends
-    $token = trim((string) $request->get_header('papertrail_token'));
-
-    // Fallback: Authorization: Bearer <token>
-    if ($token === '') {
-        $auth = $request->get_header('authorization');
-        if (is_string($auth) && stripos($auth, 'Bearer ') === 0) {
-            $token = trim(substr($auth, 7));
-        }
-    }
+    $token = papertrail_wordpress_agent_read_request_token($request);
 
     if ($token === '' || ! hash_equals($stored, hash('sha256', $token))) {
         return new WP_Error(
@@ -103,6 +94,28 @@ function papertrail_wordpress_agent_check_token(WP_REST_Request $request)
     }
 
     return true;
+}
+
+/**
+ * Read the presented token from a request.
+ *
+ * Preferred: the custom "PaperTrail-Token" header PaperTrail sends.
+ * Fallback: "Authorization: Bearer <token>".
+ *
+ * Pure with respect to the request: no WordPress state, so it is unit-testable.
+ */
+function papertrail_wordpress_agent_read_request_token(WP_REST_Request $request)
+{
+    $token = trim((string) $request->get_header('papertrail_token'));
+
+    if ($token === '') {
+        $auth = (string) $request->get_header('authorization');
+        if (stripos($auth, 'Bearer ') === 0) {
+            $token = trim(substr($auth, 7));
+        }
+    }
+
+    return $token;
 }
 
 /**
@@ -173,21 +186,40 @@ function papertrail_wordpress_agent_rest_dependencies()
         require_once ABSPATH . 'wp-admin/includes/plugin.php';
     }
 
-    // Make sure the "updates available" data exists before we read it.
-    if (!get_site_transient('update_plugins')) {
-        // If not, fetch it
-        wp_update_plugins();
-    }
+    // Read whatever update data WordPress has already cached. We deliberately do
+    // NOT call wp_update_plugins() here: that makes a synchronous request to
+    // wordpress.org while PaperTrail waits, which is slow and times out on hosts
+    // that block outbound traffic. WordPress refreshes this transient on its own
+    // schedule; if it is missing we report the data as stale instead of blocking.
+    $updates   = get_site_transient('update_plugins');
+    $stale     = empty($updates);
+    $available = (isset($updates->response) && is_array($updates->response)) ? $updates->response : [];
 
     // Get current plugins added to site
     $installed = get_plugins();
     // Get all active plugin information
     $active    = papertrail_wordpress_agent_active_plugin_files();
-    // Retrieve the transient data of pinged plugins that need updating
-    $updates   = get_site_transient('update_plugins');
-    // Get the response from the data
-    $available = (isset($updates->response) && is_array($updates->response)) ? $updates->response : [];
 
+    return [
+        'type'     => 'wordpress-plugins',
+        'stale'    => $stale,
+        'packages' => papertrail_wordpress_agent_build_packages($installed, $active, $available),
+    ];
+}
+
+/**
+ * Build the package list from installed-plugin data, the active-file list, and
+ * the "available updates" map.
+ *
+ * Pure: no WordPress calls, so it is unit-testable.
+ *
+ * @param array $installed  Map of plugin file => header data (as get_plugins()).
+ * @param array $active      Plugin files that are active.
+ * @param array $available   Map of plugin file => update object/array.
+ * @return array
+ */
+function papertrail_wordpress_agent_build_packages(array $installed, array $active, array $available)
+{
     $packages = [];
 
     foreach ($installed as $file => $data) {
@@ -196,8 +228,8 @@ function papertrail_wordpress_agent_rest_dependencies()
 
         // Check the pinged update data with the plugin to see if there is an update available
         if (isset($available[$file])) {
-            $update      = get_object_vars($available[$file]);
-            $new_version = isset($update['new_version']) ? $update['new_version'] : '';
+            $update      = is_object($available[$file]) ? get_object_vars($available[$file]) : (array) $available[$file];
+            $new_version = isset($update['new_version']) ? (string) $update['new_version'] : '';
         }
 
         // Gather the plugin data
@@ -214,10 +246,7 @@ function papertrail_wordpress_agent_rest_dependencies()
         ];
     }
 
-    return [
-        'type'     => 'wordpress-plugins',
-        'packages' => $packages,
-    ];
+    return $packages;
 }
 
 /**

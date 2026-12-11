@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        # Lint against the minimum supported PHP (Requires PHP: 7.4) and newer.
+        php: ['7.4', '8.2', '8.4', '8.5', '8.6']
+    name: Lint (PHP ${{ matrix.php }})
+    steps:
+      - uses: actions/checkout@v7
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+      - name: Syntax-check PHP sources
+        run: find . -path ./vendor -prune -o -name '*.php' -print | xargs -n1 -P4 php -l
+
+  phpunit:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        # PHPUnit 11 requires PHP 8.2+. The plugin itself still targets 7.4 (see lint).
+        php: ['8.2', '8.4', '8.5', '8.6']
+    name: PHPUnit (PHP ${{ matrix.php }})
+    steps:
+      - uses: actions/checkout@v7
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: openssl, json
+          coverage: none
+      - name: Validate composer.json
+        run: composer validate
+      - name: Install dependencies
+        run: composer install --prefer-dist --no-progress
+      - name: Run tests
+        run: composer test
