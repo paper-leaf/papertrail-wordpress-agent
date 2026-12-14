@@ -61,6 +61,27 @@ needed to pull updates.
 > **and** the `PAPERTRAIL_WP_AGENT_VERSION` constant, then merge to `main`.
 > Sites pick up the new version on their next update check.
 
+## Installing on a new site
+
+Download `papertrail-wordpress-agent.zip` from the latest
+[GitHub Release](https://github.com/paper-leaf/papertrail-wordpress-agent/releases)
+and upload it under **Plugins → Add New → Upload Plugin**. Don't use GitHub's
+"Download ZIP" button: that unpacks to `papertrail-wordpress-agent-main/` and
+includes the dev files.
+
+To publish a release zip, tag the release commit on `main` with its version and
+push the tag:
+
+```bash
+git tag v1.4.0 && git push origin v1.4.0
+```
+
+The `Release` workflow (`.github/workflows/release.yml`) checks that the tag
+matches both the `Version` header and `PAPERTRAIL_WP_AGENT_VERSION`, builds the
+zip with `git archive` (leaving out the paths marked `export-ignore` in
+`.gitattributes`), and attaches it to a new GitHub Release. Installed sites
+still update from `main`, not from releases.
+
 ## Security notes
 
 - **This repository is public.** Never commit credentials, tokens, or anything

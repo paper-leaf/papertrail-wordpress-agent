@@ -1,0 +1,45 @@
+name: Release
+
+# Push a tag like v1.4.0 to build papertrail-wordpress-agent.zip and attach it to a
+# GitHub Release. The zip unpacks to papertrail-wordpress-agent/, so it can be
+# uploaded via Plugins > Add New > Upload Plugin on a site that doesn't have it yet.
+#
+# This is for first installs only. Installed sites still update from the main
+# branch (see includes/updates.php).
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the tag matches the plugin version
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          header=$(sed -n 's/^ \* Version: *\([^ ]*\).*/\1/p' papertrail-wordpress-agent.php)
+          constant=$(sed -n "s/^const PAPERTRAIL_WP_AGENT_VERSION *= *'\([^']*\)';.*/\1/p" papertrail-wordpress-agent.php)
+          echo "tag=$tag header=$header constant=$constant"
+          if [ "$tag" != "$header" ] || [ "$tag" != "$constant" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match the Version header ($header) and PAPERTRAIL_WP_AGENT_VERSION ($constant)."
+            exit 1
+          fi
+
+      - name: Build the plugin zip
+        run: |
+          git archive --format=zip --prefix=papertrail-wordpress-agent/ \
+            -o papertrail-wordpress-agent.zip "$GITHUB_REF_NAME"
+          unzip -l papertrail-wordpress-agent.zip
+
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" papertrail-wordpress-agent.zip \
+            --title "$GITHUB_REF_NAME" --generate-notes
