@@ -2,14 +2,18 @@
 /**
  * Plugin Name:       PaperTrail WordPress Agent
  * Description:       Securely connects this WordPress site to PaperTrail, exposing read-only site and plugin data over an authenticated REST API.
- * Version:           1.3.5
+ * Version:           1.4.0
+ * Requires at least: 5.6
+ * Requires PHP:      7.4
  * Author:            Paper Leaf
  * Author URI:        https://paper-leaf.com
  * Text Domain:       papertrail-wordpress-agent
+ * Update URI:        https://github.com/paper-leaf/papertrail-wordpress-agent
  */
 
 defined('ABSPATH') || exit;
 
+const PAPERTRAIL_WP_AGENT_VERSION                   = '1.4.0';
 const PAPERTRAIL_WP_AGENT_FILE                      = __FILE__;
 const PAPERTRAIL_WP_AGENT_TOKEN_OPTION              = 'papertrail_wordpress_agent_token';
 const PAPERTRAIL_WP_AGENT_SAVE_ACTION               = 'papertrail_wordpress_agent_save';
@@ -18,9 +22,42 @@ const PAPERTRAIL_WP_AGENT_TEST_ACTION               = 'papertrail_wordpress_agen
 const PAPERTRAIL_WP_AGENT_REST_NAMESPACE            = 'papertrail/v1';
 
 require plugin_dir_path(__FILE__) . 'plugin-update-checker/plugin-update-checker.php';
-require plugin_dir_path(__FILE__) . 'includes/encryption.php';
 require plugin_dir_path(__FILE__) . 'includes/rest.php';
 require plugin_dir_path(__FILE__) . 'includes/updates.php';
+
+/**
+ * Option names written by older versions of this plugin that are no longer used.
+ *
+ * v1.2.x stored Bitbucket credentials; v1.3.x stored a GitHub token. Both were
+ * removed from the code but left behind in wp_options on sites that ran those
+ * versions. We delete them on upgrade and on uninstall so stale secrets do not
+ * linger in the database.
+ */
+const PAPERTRAIL_WP_AGENT_LEGACY_OPTIONS = [
+    'papertrail_wordpress_agent_bitbucket_username',
+    'papertrail_wordpress_agent_bitbucket_password',
+    'papertrail_wordpress_agent_github_token',
+];
+
+/**
+ * Remove any leftover legacy credential options. Safe to call repeatedly.
+ */
+function papertrail_wordpress_agent_cleanup_legacy_options()
+{
+    foreach (PAPERTRAIL_WP_AGENT_LEGACY_OPTIONS as $option) {
+        delete_option($option);
+    }
+}
+
+// Run the one-time cleanup when the installed version differs from the code version.
+add_action('admin_init', static function () {
+    $installed = get_option('papertrail_wordpress_agent_version', '');
+
+    if ($installed !== PAPERTRAIL_WP_AGENT_VERSION) {
+        papertrail_wordpress_agent_cleanup_legacy_options();
+        update_option('papertrail_wordpress_agent_version', PAPERTRAIL_WP_AGENT_VERSION);
+    }
+});
 
 /**
  * Register the plugin's own admin page.
@@ -45,15 +82,11 @@ function papertrail_wordpress_agent_render_page()
 }
 
 /**
- * Handle the "save token" form submission.
- *
- * The token is hashed and saved.
+ * Guard an admin-post handler: require the manage_options capability and a valid
+ * nonce for the given action. Dies with 403 if the capability check fails.
  */
-add_action('admin_post_' . PAPERTRAIL_WP_AGENT_SAVE_ACTION, 'papertrail_wordpress_agent_save_token');
-
-function papertrail_wordpress_agent_save_token()
+function papertrail_wordpress_agent_guard_admin_action($action)
 {
-    // Check if the user has permissions to save the token
     if (! current_user_can('manage_options')) {
         wp_die(
             esc_html__('You do not have permission to do this.', 'papertrail-wordpress-agent'),
@@ -62,8 +95,19 @@ function papertrail_wordpress_agent_save_token()
         );
     }
 
-    // Check if it's coming from the admin side
-    check_admin_referer(PAPERTRAIL_WP_AGENT_SAVE_ACTION);
+    check_admin_referer($action);
+}
+
+/**
+ * Handle the "save token" form submission.
+ *
+ * The token is hashed and saved.
+ */
+add_action('admin_post_' . PAPERTRAIL_WP_AGENT_SAVE_ACTION, 'papertrail_wordpress_agent_save_token');
+
+function papertrail_wordpress_agent_save_token()
+{
+    papertrail_wordpress_agent_guard_admin_action(PAPERTRAIL_WP_AGENT_SAVE_ACTION);
 
     $token = '';
     // Retrieve the submitted token
@@ -92,17 +136,7 @@ add_action('admin_post_' . PAPERTRAIL_WP_AGENT_RELEASE_ACTION, 'papertrail_wordp
 
 function papertrail_wordpress_agent_release_token()
 {
-    // Check if the user has permissions to release the token
-    if (! current_user_can('manage_options')) {
-        wp_die(
-            esc_html__('You do not have permission to do this.', 'papertrail-wordpress-agent'),
-            '',
-            ['response' => 403]
-        );
-    }
-
-    // Check if it's coming from the admin side
-    check_admin_referer(PAPERTRAIL_WP_AGENT_RELEASE_ACTION);
+    papertrail_wordpress_agent_guard_admin_action(PAPERTRAIL_WP_AGENT_RELEASE_ACTION);
 
     // Remove the stored token
     delete_option(PAPERTRAIL_WP_AGENT_TOKEN_OPTION);
@@ -118,17 +152,7 @@ add_action('admin_post_' . PAPERTRAIL_WP_AGENT_TEST_ACTION, 'papertrail_wordpres
 
 function papertrail_wordpress_agent_test_connection()
 {
-    // Check if the user has permissions to run the test
-    if (! current_user_can('manage_options')) {
-        wp_die(
-            esc_html__('You do not have permission to do this.', 'papertrail-wordpress-agent'),
-            '',
-            ['response' => 403]
-        );
-    }
-
-    // Check if it's coming from the admin side
-    check_admin_referer(PAPERTRAIL_WP_AGENT_TEST_ACTION);
+    papertrail_wordpress_agent_guard_admin_action(PAPERTRAIL_WP_AGENT_TEST_ACTION);
 
     // Request the status endpoint on the path PaperTrail uses, with no token
     $response = wp_remote_get(
