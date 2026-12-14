@@ -53,13 +53,44 @@ Under **PaperTrail Agent** in the WordPress admin a site owner can:
 ## Updates
 
 The plugin updates itself from this GitHub repository using
-[plugin-update-checker](https://github.com/YahnisElsts/plugin-update-checker),
-tracking the `main` branch. The repository is public, so no credentials are
-needed to pull updates.
+[plugin-update-checker](https://github.com/YahnisElsts/plugin-update-checker).
+The repository is public, so no credentials are needed to pull updates. Keep it
+public: making it private would stop updates on every site.
 
-> **Releasing:** bump the `Version` header in `papertrail-wordpress-agent.php`
-> **and** the `PAPERTRAIL_WP_AGENT_VERSION` constant, then merge to `main`.
-> Sites pick up the new version on their next update check.
+**Sites update from the highest version tag, not from the tip of `main`.** The
+checker is configured with `setBranch('main')`, and for `main`/`master` it looks
+for a GitHub release first, then the tag with the highest version number, and
+falls back to the branch only when neither exists. This repository has tags (and
+no releases), so a change merged to `main` reaches no site until it is tagged.
+
+### Releasing
+
+1. Bump the `Version` header in `papertrail-wordpress-agent.php` **and** the
+   `PAPERTRAIL_WP_AGENT_VERSION` constant to the same version.
+2. Merge to `main`.
+3. Tag that commit with the same version, prefixed with `v`, and push the tag:
+
+   ```bash
+   git tag -a v1.4.1 -m "v1.4.1" origin/main
+   git push origin v1.4.1
+   ```
+
+Sites see the new version on their next WordPress update check (about every 12
+hours, or straight away from **Dashboard → Updates → Check again**).
+
+The tag must match the version in the plugin header. Don't create a GitHub
+*release* unless you mean to switch to releases for good: once one exists, the
+checker uses the latest release and ignores tags.
+
+### Sites on old versions
+
+These versions can't update themselves and need 1.4.0 or later installed by
+hand once:
+
+- **1.2.x** points at the retired Bitbucket repository.
+- **1.3.0–1.3.4** with a GitHub token saved on the admin page sends that token
+  with every update check. The old tokens are revoked, so GitHub rejects the
+  check. (With no token saved, these versions update normally.)
 
 ## Security notes
 
