@@ -77,6 +77,39 @@ Request body (JSON):
 11. Run a health check: a loopback `wp_remote_get(add_query_arg('papertrail_health', time(), home_url('/')))` with `Cache-Control: no-cache` (to get past page caches), timeout 15 s. Record the HTTP status, and record a failure on a 5xx status or a connection error. Then call `wp_update_plugins()` once to rebuild the update data that `bulk_upgrade` cleared. wp-admin does this on its own, but REST doesn't, and without it `/dependencies` would report `stale: true` until cron runs. Steps 10 and 11 only happen after a successful update.
 12. Release the lock, append an audit record, and respond.
 
+### Crash rollback and the shared lock (added after comparing with core's updaters)
+
+Core's background auto-updater (`WP_Automatic_Updater::update()`, WP 6.6+) keeps maintenance mode on after updating an active plugin. It then checks the home page for a PHP fatal error and restores the previous version from the upgrader's backup if it finds one. We copy that pattern.
+
+**Shared lock.** After taking our own lock (Step 4), also take core's `WP_Upgrader::create_lock('auto_updater')`, with core's default release timeout. If it is held, return `409 papertrail_update_in_progress` with a message saying WordPress's own background updates are running. Release both locks on every path, ours last. Core's background updates use this same lock, so they and our updates can't overlap and delete each other's `.maintenance` file.
+
+**Fatal check for active plugins.** This replaces the Step 11 health check when the plugin was active before the update (site-active, or network-active on multisite), WordPress is 6.6 or newer, and the plugin lives in its own folder.
+1. After `bulk_upgrade` succeeds, turn maintenance mode back on (`$upgrader->maintenance_mode(true)`), because `bulk_upgrade` has already turned it off.
+2. Run a loopback check using core's scrape protocol, the same mechanism `WP_Automatic_Updater::has_fatal_error()` uses. We reimplement it because that method is protected, and because it treats a failed loopback the same as a fatal error.
+   - Read `$upgrading` from `ABSPATH . '.maintenance'`. Then `$key = md5($upgrading)`, `$nonce = (string) $upgrading`, and `set_transient('scrape_key_' . $key, $nonce, 30)`.
+   - `GET home_url('/')` with `wp_scrape_key` and `wp_scrape_nonce` (and `papertrail_health` cache-buster) as query args, `Cache-Control: no-cache`, timeout 30 s, and the `https_local_ssl_verify` filter for `sslverify`. With these params core skips the maintenance page for this request only, and prints a JSON result between `###### wp_scraping_result_start:<key> ######` and `###### wp_scraping_result_end:<key> ######`.
+   - The JSON has a `type` key → a fatal error. Keep only the first line of `message`, plus `file` and `line`. Delete the transient afterwards.
+3. **Fatal detected →** restore with `$upgrader->restore_temp_backup([['dir' => 'plugins', 'slug' => dirname($file), 'src' => WP_PLUGIN_DIR]])`. On success, call `delete_temp_backup` with the same array and return `502 papertrail_update_rolled_back`. If the restore fails, return `500 papertrail_rollback_failed`, which needs urgent attention because the site may be down. Either way, turn maintenance mode off first.
+4. **No fatal error →** turn maintenance mode off and continue as an `updated` result. Health is `{checked: true, ok: true, http_status, error: null}`.
+5. **Loopback failed** (connection error, or no scrape markers in the body, for example a cache or host block) **→ don't roll back.** Turn maintenance mode off and keep the update. Health is `{checked: true, ok: false, http_status, error: "<reason>"}`. This is a deliberate difference from core, which rolls back here: on hosts that block loopback requests, core's behaviour would mean a security fix never sticks. PaperTrail alerts on `ok: false`.
+6. Guard the whole block with `try/catch (Throwable)` so maintenance mode is always turned off. Rethrow.
+
+**Not covered, so keep today's behaviour:**
+- inactive plugins (nothing to crash on the front end, matching core)
+- single-file plugins in the plugins root, where core makes no backup
+- WordPress older than 6.6
+
+These run the existing Step 11 health check with maintenance off and no rollback.
+
+**Error data.**
+- `papertrail_update_rolled_back`: `data` = `{status: 502, attempted_version, restored_version, fatal_error}`
+- `papertrail_rollback_failed`: `data` = `{status: 500, attempted_version, fatal_error, rollback_error}`
+
+Both are audited with the fatal error message.
+
+**Cost.** For active plugins, the maintenance window now also covers the check: normally a second or two, at most about 30 s.
+
+
 ### Success response (200)
 
 ```json
@@ -124,7 +157,7 @@ The IP logic is also unit-tested: header vs `REMOTE_ADDR`, last entry of a list,
 
 ## Calls made by Claude (check these)
 
-- **No automatic rollback** if the health check fails. The failure is reported, and PaperTrail alerts. Core's rollback-on-fatal only runs inside its own auto-updater, and copying it here is real extra complexity. Revisit this if you want it.
+- **Superseded — see "Crash rollback and the shared lock":** ~~No automatic rollback~~ if the health check fails. The failure is reported, and PaperTrail alerts. Core's rollback-on-fatal only runs inside its own auto-updater, and copying it here is real extra complexity. Revisit this if you want it.
 - The agent refuses to update itself, because it already updates itself through plugin-update-checker and replacing its own files mid-request is risky.
 - The write route uses the same token as the read routes, with no separate write token. The IP check is the second factor.
 - The IP check runs after the token check, so unauthenticated scanners can't tell this route has an IP restriction.

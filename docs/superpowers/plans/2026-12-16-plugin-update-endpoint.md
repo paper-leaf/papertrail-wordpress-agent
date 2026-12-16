@@ -396,3 +396,58 @@ Expected: lint prints nothing, and all tests PASS. On the local site, the PaperT
 git add views/admin-page.php uninstall.php papertrail-wordpress-agent.php README.md
 git commit -m "feat: show update audit log, document update endpoint, bump to 1.5.0"
 ```
+
+---
+
+### Task 6: Crash rollback and shared `auto_updater` lock
+
+Added after the final review, from comparing our flow with core's updaters. Spec section: "Crash rollback and the shared lock".
+
+**Files:**
+- Modify: `includes/plugin-update.php`
+- Modify: `tests/PluginUpdateTest.php`, `tests/bootstrap.php` (stubs as needed)
+- Modify: `README.md` (the endpoint section: new error codes, when rollback applies, the loopback-failure choice, the longer maintenance window for active plugins; remove or replace any "no rollback" wording)
+
+**Interfaces:**
+- Consumes: `papertrail_wordpress_agent_with_update_lock`, `papertrail_wordpress_agent_update_locked`, `papertrail_wordpress_agent_run_health_check`, `papertrail_wordpress_agent_health_result`, the existing `WP_Upgrader` test stub.
+- Produces:
+  - `papertrail_wordpress_agent_parse_scrape_result(string $body, string $key): array`, which returns `['found' => bool, 'fatal' => bool, 'message' => ?string]`. `found` is false when the start/end markers for `$key` are missing. `fatal` is true only when the JSON between the markers is an array with a `type` key. `message` is `"PHP Fatal error: <first line of message> in <file> on line <line>"` when fatal, else null.
+  - `papertrail_wordpress_agent_can_roll_back(bool $was_active, string $wp_version, string $file): bool`, which is true only when `$was_active`, `version_compare($wp_version, '6.6', '>=')`, and `dirname($file) !== '.'`.
+  - `papertrail_wordpress_agent_with_update_lock` also takes `WP_Upgrader::create_lock('auto_updater')` (no timeout argument, so core's default applies) after our lock. If that fails, it releases ours and returns `409 papertrail_update_in_progress` with the message "WordPress's own background updates are running. Try again later." It releases `auto_updater` and then ours in `finally`.
+  - New error codes: `papertrail_update_rolled_back` (502, data `status, attempted_version, restored_version, fatal_error`) and `papertrail_rollback_failed` (500, data `status, attempted_version, fatal_error, rollback_error`).
+
+- [ ] **Step 1: Write the failing tests**
+  - `parse_scrape_result`:
+    - markers absent → `found` false, `fatal` false
+    - markers with body `true` → found, not fatal
+    - markers with `{"type":1,"message":"Uncaught Error: x\nStack trace...","file":"/p/a.php","line":7}` → fatal, message `PHP Fatal error: Uncaught Error: x in /p/a.php on line 7`
+    - markers for a different key → not found
+    - malformed JSON between the markers → found, not fatal
+  - `can_roll_back`:
+    - `(true,'6.6','a/a.php')` true
+    - `(true,'7.2','a/a.php')` true
+    - `(false,'7.2','a/a.php')` false
+    - `(true,'6.5.5','a/a.php')` false
+    - `(true,'7.2','hello.php')` false
+  - Lock:
+    - `auto_updater` lock held (pre-set `auto_updater.lock` to `time()` in the options store) → `with_update_lock` returns 409, the callback never runs, our lock is released, and the `auto_updater` lock is untouched
+    - after a normal run, both lock options are gone
+    - after an exception, both are gone
+
+- [ ] **Step 2: Run the tests and confirm they fail.** Run `composer test -- --filter PluginUpdateTest`. Expect the new tests to fail.
+
+- [ ] **Step 3: Implement.** Write the two pure helpers and the lock change. Then add the rollback block in `update_locked`, after the successful `bulk_upgrade`, following the spec section exactly:
+  - record whether the plugin was active *before* the upgrade
+  - turn maintenance on again, read `$upgrading`, set the scrape transient, make the loopback request, parse the result
+  - restore or keep the update, always turn maintenance off, and use `try/catch (Throwable)`
+  - fall back to the existing health check when `can_roll_back` is false
+
+  `restore_temp_backup` and `delete_temp_backup` take the array form, a list of `['dir','slug','src']`. Audit entries for the two new codes carry the fatal error message.
+
+- [ ] **Step 4: Run the tests, the lint and the full suite, and confirm they pass.**
+
+- [ ] **Step 5: Update the README** (see Files).
+
+- [ ] **Step 6: Commit.**
+
+The manual crash test is the controller's: a local zip of a plugin version that fatals on load, offered through a test mu-plugin.
