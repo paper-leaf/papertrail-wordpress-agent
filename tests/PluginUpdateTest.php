@@ -283,4 +283,225 @@ final class PluginUpdateTest extends TestCase
         $this->assertSame([], papertrail_wordpress_agent_allowed_ips(false));
         $this->assertSame([], papertrail_wordpress_agent_allowed_ips([]));
     }
+    // --- Lock -----------------------------------------------------------------
+
+    public function test_lock_acquire_and_held(): void
+    {
+        $this->assertTrue(papertrail_wordpress_agent_acquire_update_lock('a', 1000));
+        $this->assertFalse(papertrail_wordpress_agent_acquire_update_lock('b', 1001));
+        $this->assertSame(['slug' => 'a', 'expires' => 1600], $GLOBALS['papertrail_test_options']['papertrail_wordpress_agent_update_lock']);
+    }
+
+    public function test_lock_still_held_just_before_expiry(): void
+    {
+        papertrail_wordpress_agent_acquire_update_lock('a', 1000);
+        $this->assertFalse(papertrail_wordpress_agent_acquire_update_lock('b', 1599));
+    }
+
+    public function test_lock_expired_is_retaken(): void
+    {
+        papertrail_wordpress_agent_acquire_update_lock('a', 1000);
+        $this->assertTrue(papertrail_wordpress_agent_acquire_update_lock('b', 1600));
+        $this->assertSame('b', $GLOBALS['papertrail_test_options']['papertrail_wordpress_agent_update_lock']['slug']);
+    }
+
+    public function test_lock_release(): void
+    {
+        papertrail_wordpress_agent_acquire_update_lock('a', 1000);
+        papertrail_wordpress_agent_release_update_lock();
+        $this->assertArrayNotHasKey('papertrail_wordpress_agent_update_lock', $GLOBALS['papertrail_test_options']);
+    }
+
+    public function test_with_lock_returns_callback_result_and_releases(): void
+    {
+        $this->assertSame(['ok' => 1], papertrail_wordpress_agent_with_update_lock('a', function () { return ['ok' => 1]; }));
+        $this->assertArrayNotHasKey('papertrail_wordpress_agent_update_lock', $GLOBALS['papertrail_test_options']);
+    }
+
+    public function test_with_lock_releases_after_wp_error(): void
+    {
+        $r = papertrail_wordpress_agent_with_update_lock('a', function () {
+            return new WP_Error('papertrail_update_failed', 'x', ['status' => 502]);
+        });
+        $this->assertSame('papertrail_update_failed', $r->get_error_code());
+        $this->assertArrayNotHasKey('papertrail_wordpress_agent_update_lock', $GLOBALS['papertrail_test_options']);
+    }
+
+    public function test_with_lock_releases_after_exception(): void
+    {
+        try {
+            papertrail_wordpress_agent_with_update_lock('a', function () {
+                throw new RuntimeException('boom');
+            });
+            $this->fail('Expected RuntimeException');
+        } catch (RuntimeException $e) {
+            $this->assertSame('boom', $e->getMessage());
+        }
+        $this->assertArrayNotHasKey('papertrail_wordpress_agent_update_lock', $GLOBALS['papertrail_test_options']);
+    }
+
+    public function test_with_lock_returns_409_when_held(): void
+    {
+        $this->assertTrue(papertrail_wordpress_agent_acquire_update_lock('other', time()));
+        $ran = false;
+        $r = papertrail_wordpress_agent_with_update_lock('a', function () use (&$ran) {
+            $ran = true;
+            return [];
+        });
+        $this->assertInstanceOf(WP_Error::class, $r);
+        $this->assertSame('papertrail_update_in_progress', $r->get_error_code());
+        $this->assertSame(['status' => 409], $r->get_error_data());
+        $this->assertFalse($ran);
+        // The other holder's lock is untouched.
+        $this->assertSame('other', $GLOBALS['papertrail_test_options']['papertrail_wordpress_agent_update_lock']['slug']);
+    }
+
+    // --- Audit log ------------------------------------------------------------
+
+    public function test_audit_newest_first_and_trimmed(): void
+    {
+        $log = [];
+        foreach (['a', 'b', 'c'] as $slug) {
+            $log = papertrail_wordpress_agent_append_audit_entry($log, ['slug' => $slug], 2);
+        }
+        $this->assertCount(2, $log);
+        $this->assertSame('c', $log[0]['slug']);
+        $this->assertSame('b', $log[1]['slug']);
+    }
+
+    public function test_audit_default_keeps_50(): void
+    {
+        $log = [];
+        for ($i = 0; $i < 60; $i++) {
+            $log = papertrail_wordpress_agent_append_audit_entry($log, ['n' => $i]);
+        }
+        $this->assertCount(50, $log);
+        $this->assertSame(59, $log[0]['n']);
+    }
+
+    public function test_audit_entry_from_success_result(): void
+    {
+        $result = papertrail_wordpress_agent_build_update_result($this->facts('7.11.2', ''));
+        $result['health'] = papertrail_wordpress_agent_health_result(true, 200, null);
+        $entry = papertrail_wordpress_agent_audit_entry_for_response('wordfence', '7.10.0', $result);
+        $this->assertSame('wordfence', $entry['slug']);
+        $this->assertSame('updated', $entry['outcome']);
+        $this->assertSame('7.10.0', $entry['previous_version']);
+        $this->assertSame('7.11.2', $entry['current_version']);
+        $this->assertTrue($entry['health_ok']);
+        $this->assertNull($entry['message']);
+        $this->assertMatchesRegularExpression('/^\d{4}-\d\d-\d\dT/', $entry['time']);
+    }
+
+    public function test_audit_entry_from_error(): void
+    {
+        $error = new WP_Error('papertrail_update_failed', 'Plugin update failed: no_package', ['status' => 502]);
+        $entry = papertrail_wordpress_agent_audit_entry_for_response('wordfence', '7.10.0', $error);
+        $this->assertSame('papertrail_update_failed', $entry['outcome']);
+        $this->assertSame('7.10.0', $entry['previous_version']);
+        $this->assertNull($entry['current_version']);
+        $this->assertNull($entry['health_ok']);
+        $this->assertSame('Plugin update failed: no_package', $entry['message']);
+    }
+
+    public function test_record_attempt_prepends_to_stored_log(): void
+    {
+        $GLOBALS['papertrail_test_options']['papertrail_wordpress_agent_update_log'] = [['slug' => 'old']];
+        papertrail_wordpress_agent_record_update_attempt(['slug' => 'new']);
+        $log = $GLOBALS['papertrail_test_options']['papertrail_wordpress_agent_update_log'];
+        $this->assertSame(['new', 'old'], array_column($log, 'slug'));
+    }
+
+    public function test_record_attempt_replaces_corrupt_log(): void
+    {
+        $GLOBALS['papertrail_test_options']['papertrail_wordpress_agent_update_log'] = 'garbage';
+        papertrail_wordpress_agent_record_update_attempt(['slug' => 'new']);
+        $this->assertSame([['slug' => 'new']], $GLOBALS['papertrail_test_options']['papertrail_wordpress_agent_update_log']);
+    }
+
+    private function auditLog(): array
+    {
+        return $GLOBALS['papertrail_test_options']['papertrail_wordpress_agent_update_log'] ?? [];
+    }
+
+    public function test_ip_rejection_is_audited_once_per_request(): void
+    {
+        $this->storeToken('secret');
+        $_SERVER['REMOTE_ADDR'] = '203.0.113.7';
+        $request = new WP_REST_Request(['PaperTrail-Token' => 'secret'], ['slug' => 'wordfence']);
+
+        // WordPress runs the permission callback twice (dispatch + Allow header).
+        papertrail_wordpress_agent_check_update_permission($request);
+        papertrail_wordpress_agent_check_update_permission($request);
+
+        $log = $this->auditLog();
+        $this->assertCount(1, $log);
+        $this->assertSame('wordfence', $log[0]['slug']);
+        $this->assertSame('papertrail_ip_not_allowed', $log[0]['outcome']);
+        $this->assertStringContainsString('203.0.113.7', $log[0]['message']);
+
+        papertrail_wordpress_agent_check_update_permission(new WP_REST_Request(['PaperTrail-Token' => 'secret'], ['slug' => ['x']]));
+        $log = $this->auditLog();
+        $this->assertCount(2, $log);
+        $this->assertSame('', $log[0]['slug']);
+    }
+
+    public function test_token_failure_and_allowed_ip_are_not_audited(): void
+    {
+        $_SERVER['REMOTE_ADDR'] = '203.0.113.7';
+        papertrail_wordpress_agent_check_update_permission(new WP_REST_Request([], ['slug' => 'wordfence']));
+        $this->storeToken('secret');
+        papertrail_wordpress_agent_check_update_permission(new WP_REST_Request(['PaperTrail-Token' => 'wrong'], ['slug' => 'wordfence']));
+        $_SERVER['REMOTE_ADDR'] = '68.183.199.241';
+        papertrail_wordpress_agent_check_update_permission(new WP_REST_Request(['PaperTrail-Token' => 'secret'], ['slug' => 'wordfence']));
+        $this->assertSame([], $this->auditLog());
+    }
+
+    // --- Route callback (validation paths; core APIs are not stubbed) ---------
+
+    public function test_callback_rejects_invalid_slug_and_audits(): void
+    {
+        $r = papertrail_wordpress_agent_rest_update_plugin(new WP_REST_Request([], ['slug' => '../x']));
+        $this->assertInstanceOf(WP_Error::class, $r);
+        $this->assertSame('papertrail_invalid_slug', $r->get_error_code());
+        $this->assertSame(['status' => 400], $r->get_error_data());
+        $log = $this->auditLog();
+        $this->assertCount(1, $log);
+        $this->assertSame('papertrail_invalid_slug', $log[0]['outcome']);
+        $this->assertSame('', $log[0]['slug']);
+    }
+
+    public function test_callback_rejects_array_slug(): void
+    {
+        $r = papertrail_wordpress_agent_rest_update_plugin(new WP_REST_Request([], ['slug' => ['a']]));
+        $this->assertSame('papertrail_invalid_slug', $r->get_error_code());
+    }
+
+    public function test_callback_rejects_invalid_min_version_and_audits(): void
+    {
+        $r = papertrail_wordpress_agent_rest_update_plugin(new WP_REST_Request([], ['slug' => 'wordfence', 'min_version' => '<x>']));
+        $this->assertSame('papertrail_invalid_min_version', $r->get_error_code());
+        $this->assertSame(['status' => 400], $r->get_error_data());
+        $log = $this->auditLog();
+        $this->assertCount(1, $log);
+        $this->assertSame('wordfence', $log[0]['slug']);
+        $this->assertSame('papertrail_invalid_min_version', $log[0]['outcome']);
+    }
+
+    // --- Update transient normalisation ---------------------------------------
+
+    public function test_offered_version_from_object_array_or_missing(): void
+    {
+        $t = new stdClass();
+        $t->response = [
+            'a/a.php' => (object) ['new_version' => '2.0'],
+            'b/b.php' => ['new_version' => '3.1'],
+            'c/c.php' => (object) ['package' => 'x'],
+        ];
+        $this->assertSame('2.0', papertrail_wordpress_agent_offered_version($t, 'a/a.php'));
+        $this->assertSame('3.1', papertrail_wordpress_agent_offered_version($t, 'b/b.php'));
+        $this->assertSame('', papertrail_wordpress_agent_offered_version($t, 'c/c.php'));
+        $this->assertSame('', papertrail_wordpress_agent_offered_version($t, 'd/d.php'));
+        $this->assertSame('', papertrail_wordpress_agent_offered_version(false, 'a/a.php'));
+    }
 }

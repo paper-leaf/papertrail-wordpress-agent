@@ -53,6 +53,42 @@ function get_option($name, $default = false)
         : $default;
 }
 
+/**
+ * Option writes, backed by the same store as get_option(). add_option() fails
+ * when the key exists, like core's (non-racing) behaviour.
+ */
+function add_option($name, $value = '', $deprecated = '', $autoload = null)
+{
+    if (array_key_exists($name, $GLOBALS['papertrail_test_options'])) {
+        return false;
+    }
+    $GLOBALS['papertrail_test_options'][$name] = $value;
+
+    return true;
+}
+
+function update_option($name, $value, $autoload = null)
+{
+    $GLOBALS['papertrail_test_options'][$name] = $value;
+
+    return true;
+}
+
+function delete_option($name)
+{
+    if (! array_key_exists($name, $GLOBALS['papertrail_test_options'])) {
+        return false;
+    }
+    unset($GLOBALS['papertrail_test_options'][$name]);
+
+    return true;
+}
+
+function is_wp_error($thing)
+{
+    return $thing instanceof WP_Error;
+}
+
 function wp_strip_all_tags($string)
 {
     return trim(strip_tags((string) $string));
@@ -83,6 +119,11 @@ class WP_Error
     {
         return $this->data;
     }
+
+    public function get_error_message()
+    {
+        return $this->message;
+    }
 }
 
 /**
@@ -93,12 +134,19 @@ class WP_Error
 class WP_REST_Request
 {
     private $headers = [];
+    private $params = [];
 
-    public function __construct(array $headers = [])
+    public function __construct(array $headers = [], array $params = [])
     {
         foreach ($headers as $key => $value) {
             $this->headers[$this->normalize($key)] = $value;
         }
+        $this->params = $params;
+    }
+
+    public function get_param($key)
+    {
+        return $this->params[$key] ?? null;
     }
 
     public function get_header($key)
