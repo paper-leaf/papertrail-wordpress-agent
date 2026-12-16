@@ -255,4 +255,32 @@ final class PluginUpdateTest extends TestCase
         $_SERVER['REMOTE_ADDR'] = '68.183.199.241';
         $this->assertTrue(papertrail_wordpress_agent_check_update_permission(new WP_REST_Request(['PaperTrail-Token' => 'secret'])));
     }
+
+    public function test_update_permission_token_check_runs_before_ip_check(): void
+    {
+        $_SERVER['REMOTE_ADDR'] = '203.0.113.7';
+
+        $result = papertrail_wordpress_agent_check_update_permission(new WP_REST_Request());
+        $this->assertInstanceOf(WP_Error::class, $result);
+        $this->assertSame('papertrail_no_token', $result->get_error_code());
+        $this->assertSame(['status' => 401], $result->get_error_data());
+
+        $this->storeToken('secret');
+        $result = papertrail_wordpress_agent_check_update_permission(new WP_REST_Request(['PaperTrail-Token' => 'wrong']));
+        $this->assertInstanceOf(WP_Error::class, $result);
+        $this->assertSame('papertrail_invalid_token', $result->get_error_code());
+        $this->assertSame(['status' => 401], $result->get_error_data());
+    }
+
+    public function test_client_ip_header_mode_fails_closed(): void
+    {
+        $this->assertSame('', papertrail_wordpress_agent_client_ip(['HTTP_X_FORWARDED_FOR' => '1.2.3.4, '], 'HTTP_X_FORWARDED_FOR'));
+        $this->assertSame('', papertrail_wordpress_agent_client_ip(['REMOTE_ADDR' => '68.183.199.241', 'HTTP_X_FORWARDED_FOR' => ''], 'HTTP_X_FORWARDED_FOR'));
+    }
+
+    public function test_allowed_ips_empty_overrides_allow_nobody(): void
+    {
+        $this->assertSame([], papertrail_wordpress_agent_allowed_ips(false));
+        $this->assertSame([], papertrail_wordpress_agent_allowed_ips([]));
+    }
 }
