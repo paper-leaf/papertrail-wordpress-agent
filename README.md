@@ -88,7 +88,7 @@ Errors use the standard WordPress REST shape (`code`, `message`, `data.status`):
 | `papertrail_plugin_not_found` | 404 | No installed plugin has that slug |
 | `papertrail_plugin_ambiguous` | 409 | More than one installed plugin matches the slug |
 | `papertrail_file_mods_disallowed` | 409 | `DISALLOW_FILE_MODS` is set, or file changes are otherwise blocked |
-| `papertrail_update_in_progress` | 409 | Another update through this endpoint is running (lock held, cleared after 10 minutes), or WordPress's own background updates are running (core's `auto_updater` lock) |
+| `papertrail_update_in_progress` | 409 | Another update through this endpoint is running (lock held, cleared after 10 minutes), or WordPress's own background updates are running (core's `auto_updater` lock). A hard-killed update can leave the `auto_updater` lock in place for up to an hour |
 | `papertrail_filesystem_unavailable` | 500 | WordPress can't write files directly (it would need FTP credentials) |
 | `papertrail_update_failed` | 502 | The upgrader failed; the message carries its reasons |
 | `papertrail_update_rolled_back` | 502 | The new version caused a PHP fatal error on the home page, so the previous version was restored. `data`: `attempted_version`, `restored_version`, `fatal_error` |
@@ -143,11 +143,12 @@ The update refreshes WordPress's update data first, then runs
 an active plugin's files are swapped, visitors briefly see WordPress's
 maintenance mode page; for an active plugin that window also covers the
 fatal-error check (normally a few seconds, at most about 32 s). The update runs
-inside the request and finishes even if PaperTrail disconnects; if the request times out, check the result with
-`GET /dependencies`. Every attempt that passes authentication is recorded in the
-`papertrail_wordpress_agent_update_log` option (last 50) and shown on the admin
-page. After a successful update the agent rebuilds WordPress's update data, so
-`/dependencies` isn't left reporting stale data.
+inside the request and finishes even if PaperTrail disconnects; if the request
+times out, check the result with `GET /dependencies`. Every attempt that passes
+authentication is recorded in the `papertrail_wordpress_agent_update_log`
+option (last 50) and shown on the admin page. After a successful update the
+agent rebuilds WordPress's update data, so `/dependencies` isn't left reporting
+stale data.
 
 A call can take a wordpress.org update check, the download, the unzip and up to
 about 32 s of fatal-error check (15 s for the plain health check). Callers

@@ -358,7 +358,7 @@ final class PluginUpdateTest extends TestCase
         });
         $this->assertInstanceOf(WP_Error::class, $r);
         $this->assertSame('papertrail_update_in_progress', $r->get_error_code());
-        $this->assertSame("WordPress's own background updates are running. Try again later.", $r->get_error_message());
+        $this->assertSame("WordPress's own background updates are running, or a previous update was interrupted. Try again later.", $r->get_error_message());
         $this->assertSame(['status' => 409], $r->get_error_data());
         $this->assertFalse($ran);
         // Our lock is released; core's is untouched.
@@ -443,6 +443,54 @@ final class PluginUpdateTest extends TestCase
             ['found' => true, 'fatal' => false, 'message' => null],
             papertrail_wordpress_agent_parse_scrape_result($this->scrape('abc', '{"type":1,'), 'abc')
         );
+    }
+
+    public function test_scrape_result_nonce_failure_is_not_found(): void
+    {
+        // Core prints this (load.php) when the scrape transient doesn't match:
+        // no check ran, so it must not count as "no fatal error".
+        $json = '{"code":"scrape_nonce_failure","message":"Scrape key check failed. Please try again."}';
+        $this->assertSame(
+            ['found' => false, 'fatal' => false, 'message' => null],
+            papertrail_wordpress_agent_parse_scrape_result($this->scrape('abc', $json), 'abc')
+        );
+    }
+
+    private function tempMaintenance(string $content): string
+    {
+        $path = tempnam(sys_get_temp_dir(), 'ptmaint');
+        file_put_contents($path, $content);
+
+        return $path;
+    }
+
+    public function test_remove_owned_maintenance_deletes_our_file(): void
+    {
+        $path = $this->tempMaintenance('<?php $upgrading = 100; ?>');
+        $this->assertTrue(papertrail_wordpress_agent_remove_owned_maintenance($path, '<?php $upgrading = 100; ?>'));
+        $this->assertFileDoesNotExist($path);
+    }
+
+    public function test_remove_owned_maintenance_keeps_someone_elses_file(): void
+    {
+        $path = $this->tempMaintenance('<?php $upgrading = 200; ?>');
+        $this->assertFalse(papertrail_wordpress_agent_remove_owned_maintenance($path, '<?php $upgrading = 100; ?>'));
+        $this->assertFileExists($path);
+        unlink($path);
+    }
+
+    public function test_remove_owned_maintenance_does_nothing_when_already_cleared(): void
+    {
+        $path = $this->tempMaintenance('<?php $upgrading = 100; ?>');
+        $this->assertFalse(papertrail_wordpress_agent_remove_owned_maintenance($path, null));
+        $this->assertFileExists($path);
+        unlink($path);
+    }
+
+    public function test_remove_owned_maintenance_missing_file(): void
+    {
+        $path = sys_get_temp_dir() . '/ptmaint-missing-' . uniqid();
+        $this->assertFalse(papertrail_wordpress_agent_remove_owned_maintenance($path, '<?php $upgrading = 100; ?>'));
     }
 
     public function test_can_roll_back(): void

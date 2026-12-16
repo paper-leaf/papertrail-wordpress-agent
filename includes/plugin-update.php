@@ -145,6 +145,12 @@ function papertrail_wordpress_agent_parse_scrape_result(string $body, string $ke
     }
 
     $result = json_decode(trim(substr($body, $from, $to - $from)), true);
+
+    // A `code` key (core's scrape_nonce_failure) means no check ran.
+    if (is_array($result) && ! isset($result['type']) && array_key_exists('code', $result)) {
+        return $none;
+    }
+
     if (! is_array($result) || ! isset($result['type'])) {
         return ['found' => true, 'fatal' => false, 'message' => null];
     }
@@ -517,7 +523,7 @@ function papertrail_wordpress_agent_with_update_lock(string $slug, callable $fn)
         if (! WP_Upgrader::create_lock('auto_updater')) {
             return new WP_Error(
                 'papertrail_update_in_progress',
-                __("WordPress's own background updates are running. Try again later.", 'papertrail-wordpress-agent'),
+                __("WordPress's own background updates are running, or a previous update was interrupted. Try again later.", 'papertrail-wordpress-agent'),
                 ['status' => 409]
             );
         }
@@ -837,11 +843,19 @@ function papertrail_wordpress_agent_update_locked($slug, $file, $min, array &$co
     // upgrader_process_complete (admin-filters.php), which isn't loaded over
     // REST, so rebuild it here or /dependencies reports stale data until cron.
     // Done after the health check so a slow wordpress.org call doesn't delay it.
-    wp_update_plugins();
-
     if ($rollback !== null) {
+        // The rollback result is what must reach the response and the audit;
+        // if the refresh throws, the update data just stays stale until cron.
+        try {
+            wp_update_plugins();
+        } catch (Throwable $e) {
+            // Deliberately ignored.
+        }
+
         return $rollback;
     }
+
+    wp_update_plugins();
 
     return papertrail_wordpress_agent_build_update_result([
         'status' => 'updated',
@@ -980,6 +994,11 @@ function papertrail_wordpress_agent_fatal_check_and_restore($upgrader, $file, $p
     // bulk_upgrade() has already turned maintenance mode off.
     $upgrader->maintenance_mode(true);
 
+    // If this process dies without a Throwable (memory, a timeout), finally
+    // won't run; remove our .maintenance at shutdown, but only if it is still
+    // the one we wrote.
+    papertrail_wordpress_agent_claim_maintenance();
+
     try {
         $check = papertrail_wordpress_agent_run_fatal_check();
         $out = [
@@ -1020,7 +1039,93 @@ function papertrail_wordpress_agent_fatal_check_and_restore($upgrader, $file, $p
     } finally {
         // Always, including on a Throwable (which then propagates).
         $upgrader->maintenance_mode(false);
+        papertrail_wordpress_agent_release_maintenance();
     }
+}
+
+/**
+ * Remember the .maintenance file we just wrote and register (once per request)
+ * the shutdown cleanup for it.
+ */
+function papertrail_wordpress_agent_claim_maintenance()
+{
+    static $registered = false;
+
+    $path = ABSPATH . '.maintenance';
+    $content = is_file($path) ? file_get_contents($path) : false;
+    $GLOBALS['papertrail_wordpress_agent_owned_maintenance'] = is_string($content) ? $content : null;
+
+    if (! $registered) {
+        register_shutdown_function('papertrail_wordpress_agent_maintenance_shutdown');
+        $registered = true;
+    }
+}
+
+/**
+ * We turned maintenance mode off ourselves; the shutdown cleanup does nothing.
+ */
+function papertrail_wordpress_agent_release_maintenance()
+{
+    $GLOBALS['papertrail_wordpress_agent_owned_maintenance'] = null;
+}
+
+/**
+ * Shutdown callback: remove our .maintenance if we never turned it off.
+ */
+function papertrail_wordpress_agent_maintenance_shutdown()
+{
+    $ours = isset($GLOBALS['papertrail_wordpress_agent_owned_maintenance']) ? $GLOBALS['papertrail_wordpress_agent_owned_maintenance'] : null;
+    $GLOBALS['papertrail_wordpress_agent_owned_maintenance'] = null;
+
+    papertrail_wordpress_agent_remove_owned_maintenance(ABSPATH . '.maintenance', $ours);
+}
+
+/**
+ * Delete $path only if it still holds exactly what we wrote ($ours). null
+ * means we have already turned maintenance off, so nothing is deleted.
+ *
+ * @param string      $path
+ * @param string|null $ours
+ * @return bool Whether the file was deleted.
+ */
+function papertrail_wordpress_agent_remove_owned_maintenance(string $path, ?string $ours): bool
+{
+    if ($ours === null || ! is_file($path)) {
+        return false;
+    }
+
+    $content = @file_get_contents($path);
+    if (! is_string($content) || $content !== $ours) {
+        return false;
+    }
+
+    return @unlink($path);
+}
+
+/**
+ * Drop a file from opcache so the next require reads it from disk. Core's
+ * wp_opcache_invalidate() skips files without a .php extension, which
+ * .maintenance lacks, so this repeats its opcache.restrict_api check and calls
+ * opcache_invalidate() directly.
+ *
+ * @param string $path
+ * @return bool
+ */
+function papertrail_wordpress_agent_opcache_invalidate_file($path)
+{
+    if (! function_exists('opcache_invalidate')) {
+        return false;
+    }
+
+    $restrict = (string) ini_get('opcache.restrict_api');
+    if ($restrict !== '') {
+        $script = isset($_SERVER['SCRIPT_FILENAME']) ? realpath((string) $_SERVER['SCRIPT_FILENAME']) : false;
+        if (! is_string($script) || stripos($script, $restrict) !== 0) {
+            return false;
+        }
+    }
+
+    return @opcache_invalidate($path, true);
 }
 
 /**
@@ -1034,6 +1139,23 @@ function papertrail_wordpress_agent_fatal_check_and_restore($upgrader, $file, $p
  */
 function papertrail_wordpress_agent_run_fatal_check()
 {
+    /*
+     * .maintenance is a PHP file read with require. bulk_upgrade() wrote one
+     * seconds ago, so opcache (shared with the loopback's worker) may still
+     * hold that copy: the wrong $upgrading gives a scrape key the maintenance
+     * bypass rejects. Invalidate it first; sleeping alone doesn't help where
+     * opcache.validate_timestamps is 0.
+     */
+    papertrail_wordpress_agent_opcache_invalidate_file(ABSPATH . '.maintenance');
+
+    /*
+     * As core does before its check (class-wp-automatic-updater.php): without
+     * a short delay the loopback can still run the old, cached plugin code and
+     * miss the new version's fatal error. Read $upgrading after it, as core
+     * does.
+     */
+    sleep(2);
+
     $upgrading = papertrail_wordpress_agent_read_upgrading();
     if ($upgrading === null) {
         return [
@@ -1042,13 +1164,6 @@ function papertrail_wordpress_agent_run_fatal_check()
             'health' => papertrail_wordpress_agent_health_result(true, null, 'The maintenance file could not be read, so the fatal-error check did not run.'),
         ];
     }
-
-    /*
-     * As core does before its check (class-wp-automatic-updater.php): without
-     * a short delay the loopback can still run the old, cached plugin code and
-     * miss the new version's fatal error.
-     */
-    sleep(2);
 
     $key = md5((string) $upgrading);
     $nonce = (string) $upgrading;
@@ -1106,6 +1221,7 @@ function papertrail_wordpress_agent_read_upgrading()
         return null;
     }
 
+    papertrail_wordpress_agent_opcache_invalidate_file($maintenance_file);
     require $maintenance_file;
 
     return is_int($upgrading) ? $upgrading : null;
