@@ -69,3 +69,71 @@ function papertrail_wordpress_agent_resolve_plugin_file($slug, array $installed,
 
     return $matches[0];
 }
+
+/**
+ * Decide what an update request should do.
+ *
+ * @param string $installed Installed version.
+ * @param string $available Version offered by the update transient ('' = none).
+ * @param string $min       Requested minimum version ('' = none).
+ * @return string 'update', 'already_current' or 'no_update_available'.
+ */
+function papertrail_wordpress_agent_update_decision($installed, $available, $min)
+{
+    $has_update = $available !== '' && version_compare($available, $installed, '>');
+
+    if ($min !== '' && version_compare($installed, $min, '>=')) {
+        return 'already_current';
+    }
+
+    if (!$has_update) {
+        return $min !== '' ? 'no_update_available' : 'already_current';
+    }
+
+    return 'update';
+}
+
+/**
+ * Build the post-update health-check result. Only transport errors and 5xx
+ * responses count as failures; a 4xx still means the site renders.
+ *
+ * @param bool        $checked     Whether a check was performed.
+ * @param int|null    $http_status Response status, if any.
+ * @param string|null $error       Transport error message, if any.
+ * @return array{checked: bool, ok: bool|null, http_status: int|null, error: string|null}
+ */
+function papertrail_wordpress_agent_health_result($checked, $http_status, $error)
+{
+    return [
+        'checked' => (bool) $checked,
+        'ok' => $checked ? ($error === null && $http_status !== null && $http_status < 500) : null,
+        'http_status' => $http_status,
+        'error' => $error,
+    ];
+}
+
+/**
+ * Build the success response body for an update request.
+ *
+ * @param array $facts status, slug, plugin_file, active, previous_version,
+ *                     current_version, available_version, min_version ('' =
+ *                     not given) and health (from health_result).
+ * @return array
+ */
+function papertrail_wordpress_agent_build_update_result(array $facts)
+{
+    $min = $facts['min_version'];
+
+    return [
+        'status' => $facts['status'],
+        'slug' => $facts['slug'],
+        'plugin_file' => $facts['plugin_file'],
+        'active' => $facts['active'],
+        'previous_version' => $facts['previous_version'],
+        'current_version' => $facts['current_version'],
+        'available_version' => $facts['available_version'],
+        'min_version' => $min === '' ? null : $min,
+        'min_version_satisfied' => $min === '' ? null : version_compare($facts['current_version'], $min, '>='),
+        'health' => $facts['health'],
+    ];
+}
