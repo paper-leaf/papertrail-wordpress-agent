@@ -115,3 +115,4 @@ class WP_REST_Request
 }
 
 require_once __DIR__ . '/../includes/rest.php';
+require_once __DIR__ . '/../includes/plugin-update.php';

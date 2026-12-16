@@ -23,6 +23,7 @@ const PAPERTRAIL_WP_AGENT_REST_NAMESPACE            = 'papertrail/v1';
 
 require plugin_dir_path(__FILE__) . 'plugin-update-checker/plugin-update-checker.php';
 require plugin_dir_path(__FILE__) . 'includes/rest.php';
+require plugin_dir_path(__FILE__) . 'includes/plugin-update.php';
 require plugin_dir_path(__FILE__) . 'includes/updates.php';
 
 /**
