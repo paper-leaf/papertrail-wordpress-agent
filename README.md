@@ -91,7 +91,7 @@ Errors use the standard WordPress REST shape (`code`, `message`, `data.status`):
 | `papertrail_update_in_progress` | 409 | Another update through this endpoint is running (lock held, cleared after 10 minutes), or WordPress's own background updates are running (core's `auto_updater` lock). A hard-killed update can leave the `auto_updater` lock in place for up to an hour |
 | `papertrail_filesystem_unavailable` | 500 | WordPress can't write files directly (it would need FTP credentials) |
 | `papertrail_update_failed` | 502 | The upgrader failed; the message carries its reasons |
-| `papertrail_update_rolled_back` | 502 | The new version caused a PHP fatal error on the home page, so the previous version was restored. `data`: `attempted_version`, `restored_version`, `fatal_error` |
+| `papertrail_update_rolled_back` | 502 | The new version failed WordPress's fatal-error check (a PHP fatal on the home page, or the loopback request failed), so the previous version was restored. `data`: `attempted_version`, `restored_version`, `fatal_error` |
 | `papertrail_rollback_failed` | 500 | The new version caused a fatal error **and the previous version could not be restored**. The site may be down; needs urgent attention. `data`: `attempted_version`, `fatal_error`, `rollback_error` |
 | `papertrail_ip_not_allowed` | 403 | Valid token, but the caller IP isn't allowed; `data.client_ip` is the IP the site saw |
 
