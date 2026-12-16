@@ -123,6 +123,11 @@ After the update, how the site is checked depends on the plugin:
   `false` with the reason in `health.error`. This differs from core, which
   rolls back in that case; on hosts that block loopbacks, core's behaviour
   would mean a security fix never sticks.
+  A response with no fatal error but a 5xx status (or no status) is also
+  `health.ok: false` with the update kept; only a fatal error rolls back. As
+  in core, the check waits 2 s first so it doesn't run the old cached plugin
+  code, and forwards the request's HTTP Basic auth credentials (if any) so it
+  works on password-protected sites. Cookies aren't forwarded.
 - **Inactive plugins, single-file plugins in the plugins root (core keeps no
   backup of these), and WordPress older than 6.6**: no rollback. A plain
   loopback request to the home page (15 s timeout) checks the site still
@@ -137,16 +142,17 @@ The update refreshes WordPress's update data first, then runs
 `Plugin_Upgrader::bulk_upgrade`, so a plugin that was active stays active. While
 an active plugin's files are swapped, visitors briefly see WordPress's
 maintenance mode page; for an active plugin that window also covers the
-fatal-error check (normally a second or two, at most about 30 s). The update runs inside the request and finishes even if
-PaperTrail disconnects; if the request times out, check the result with
+fatal-error check (normally a few seconds, at most about 32 s). The update runs
+inside the request and finishes even if PaperTrail disconnects; if the request times out, check the result with
 `GET /dependencies`. Every attempt that passes authentication is recorded in the
 `papertrail_wordpress_agent_update_log` option (last 50) and shown on the admin
 page. After a successful update the agent rebuilds WordPress's update data, so
 `/dependencies` isn't left reporting stale data.
 
 A call can take a wordpress.org update check, the download, the unzip and up to
-30 s of fatal-error check (15 s for the plain health check). Callers should allow at least 120 s; a host's PHP-FPM
-`request_terminate_timeout` can still cut a run short.
+about 32 s of fatal-error check (15 s for the plain health check). Callers
+should allow at least 120 s; a host's PHP-FPM `request_terminate_timeout` can
+still cut a run short.
 
 ### Caller IP restriction
 

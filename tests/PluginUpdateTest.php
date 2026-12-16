@@ -479,6 +479,31 @@ final class PluginUpdateTest extends TestCase
         );
     }
 
+    public function test_scrape_health_no_fatal_but_5xx_is_not_ok(): void
+    {
+        $h = papertrail_wordpress_agent_scrape_health(500, null, ['found' => true, 'fatal' => false, 'message' => null]);
+        $this->assertTrue($h['checked']);
+        $this->assertFalse($h['ok']);
+        $this->assertSame(500, $h['http_status']);
+        $this->assertStringContainsString('HTTP 500', $h['error']);
+    }
+
+    public function test_scrape_health_no_fatal_with_4xx_is_ok(): void
+    {
+        $this->assertSame(
+            ['checked' => true, 'ok' => true, 'http_status' => 404, 'error' => null],
+            papertrail_wordpress_agent_scrape_health(404, null, ['found' => true, 'fatal' => false, 'message' => null])
+        );
+    }
+
+    public function test_scrape_health_no_fatal_without_status_is_not_ok(): void
+    {
+        $h = papertrail_wordpress_agent_scrape_health(null, null, ['found' => true, 'fatal' => false, 'message' => null]);
+        $this->assertFalse($h['ok']);
+        $this->assertNull($h['http_status']);
+        $this->assertIsString($h['error']);
+    }
+
     public function test_scrape_health_fatal_reports_message(): void
     {
         $this->assertSame(

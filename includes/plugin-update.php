@@ -175,9 +175,11 @@ function papertrail_wordpress_agent_can_roll_back(bool $was_active, string $wp_v
 }
 
 /**
- * Health result for the scrape loopback. No fatal error is ok; a fatal error,
- * a transport error or missing scrape markers is not. Missing markers keep the
- * update (we can't tell), unlike core, which rolls back.
+ * Health result for the scrape loopback. ok only when no fatal error was found
+ * and the response had a status below 500 (the same rule as health_result());
+ * a fatal error, a transport error, missing scrape markers, a missing status or
+ * a 5xx is not ok. Only a fatal error leads to a rollback; missing markers keep
+ * the update (we can't tell), unlike core, which rolls back.
  *
  * @param int|null    $http_status
  * @param string|null $transport_error
@@ -192,6 +194,10 @@ function papertrail_wordpress_agent_scrape_health(?int $http_status, ?string $tr
         $error = 'The home page response had no fatal-error check result (a page cache or the host may be blocking the check), so the update was kept.';
     } elseif ($parsed['fatal']) {
         $error = (string) $parsed['message'];
+    } elseif ($http_status === null) {
+        $error = 'No HTTP status in the loopback response.';
+    } elseif ($http_status >= 500) {
+        $error = sprintf('The home page returned HTTP %d without a PHP fatal error, so the update was kept.', $http_status);
     } else {
         $error = null;
     }
@@ -1037,6 +1043,13 @@ function papertrail_wordpress_agent_run_fatal_check()
         ];
     }
 
+    /*
+     * As core does before its check (class-wp-automatic-updater.php): without
+     * a short delay the loopback can still run the old, cached plugin code and
+     * miss the new version's fatal error.
+     */
+    sleep(2);
+
     $key = md5((string) $upgrading);
     $nonce = (string) $upgrading;
     $transient = 'scrape_key_' . $key;
@@ -1049,9 +1062,17 @@ function papertrail_wordpress_agent_run_fatal_check()
             'papertrail_health' => time(),
         ], home_url('/'));
 
+        $headers = ['Cache-Control' => 'no-cache'];
+
+        // Forward HTTP Basic auth as core does, so the loopback passes a
+        // password-protected site. Cookies are not forwarded.
+        if (isset($_SERVER['PHP_AUTH_USER'], $_SERVER['PHP_AUTH_PW'])) {
+            $headers['Authorization'] = 'Basic ' . base64_encode(wp_unslash($_SERVER['PHP_AUTH_USER']) . ':' . wp_unslash($_SERVER['PHP_AUTH_PW']));
+        }
+
         $response = wp_remote_get($url, [
             'timeout' => 30,
-            'headers' => ['Cache-Control' => 'no-cache'],
+            'headers' => $headers,
             'sslverify' => apply_filters('https_local_ssl_verify', false, $url),
         ]);
     } finally {
