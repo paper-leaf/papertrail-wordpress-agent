@@ -396,101 +396,36 @@ final class PluginUpdateTest extends TestCase
         $this->assertArrayNotHasKey(self::AUTO_LOCK, $GLOBALS['papertrail_test_options']);
     }
 
-    // --- Crash rollback helpers ---------------------------------------------------
+    // --- Crash rollback ---------------------------------------------------
 
-    private function scrape(string $key, string $json): string
+    public function test_core_fatal_check_fatal_with_message(): void
     {
-        return "<html>page\n###### wp_scraping_result_start:$key ######\n$json\n###### wp_scraping_result_end:$key ######\n";
-    }
-
-    public function test_scrape_result_markers_absent(): void
-    {
+        $GLOBALS['papertrail_test_core_fatal'] = true;
+        $GLOBALS['papertrail_test_core_fatal_message'] = 'PHP Fatal error: x in a.php on line 1';
         $this->assertSame(
-            ['found' => false, 'fatal' => false, 'message' => null],
-            papertrail_wordpress_agent_parse_scrape_result('<html>cached page</html>', 'abc')
+            ['fatal' => true, 'message' => 'PHP Fatal error: x in a.php on line 1'],
+            papertrail_wordpress_agent_core_fatal_check()
         );
     }
 
-    public function test_scrape_result_true_is_not_fatal(): void
+    public function test_core_fatal_check_fatal_without_message_uses_generic_message(): void
     {
+        $GLOBALS['papertrail_test_core_fatal'] = true;
+        $GLOBALS['papertrail_test_core_fatal_message'] = null;
         $this->assertSame(
-            ['found' => true, 'fatal' => false, 'message' => null],
-            papertrail_wordpress_agent_parse_scrape_result($this->scrape('abc', 'true'), 'abc')
+            ['fatal' => true, 'message' => 'A fatal error was detected, or the check for one could not run.'],
+            papertrail_wordpress_agent_core_fatal_check()
         );
     }
 
-    public function test_scrape_result_fatal_keeps_first_line_of_message(): void
+    public function test_core_fatal_check_no_fatal(): void
     {
-        $json = '{"type":1,"message":"Uncaught Error: x\nStack trace...","file":"/p/a.php","line":7}';
+        $GLOBALS['papertrail_test_core_fatal'] = false;
+        $GLOBALS['papertrail_test_core_fatal_message'] = null;
         $this->assertSame(
-            ['found' => true, 'fatal' => true, 'message' => 'PHP Fatal error: Uncaught Error: x in /p/a.php on line 7'],
-            papertrail_wordpress_agent_parse_scrape_result($this->scrape('abc', $json), 'abc')
+            ['fatal' => false, 'message' => null],
+            papertrail_wordpress_agent_core_fatal_check()
         );
-    }
-
-    public function test_scrape_result_other_key_is_not_found(): void
-    {
-        $json = '{"type":1,"message":"boom","file":"/p/a.php","line":7}';
-        $this->assertSame(
-            ['found' => false, 'fatal' => false, 'message' => null],
-            papertrail_wordpress_agent_parse_scrape_result($this->scrape('other', $json), 'abc')
-        );
-    }
-
-    public function test_scrape_result_malformed_json_is_found_not_fatal(): void
-    {
-        $this->assertSame(
-            ['found' => true, 'fatal' => false, 'message' => null],
-            papertrail_wordpress_agent_parse_scrape_result($this->scrape('abc', '{"type":1,'), 'abc')
-        );
-    }
-
-    public function test_scrape_result_nonce_failure_is_not_found(): void
-    {
-        // Core prints this (load.php) when the scrape transient doesn't match:
-        // no check ran, so it must not count as "no fatal error".
-        $json = '{"code":"scrape_nonce_failure","message":"Scrape key check failed. Please try again."}';
-        $this->assertSame(
-            ['found' => false, 'fatal' => false, 'message' => null],
-            papertrail_wordpress_agent_parse_scrape_result($this->scrape('abc', $json), 'abc')
-        );
-    }
-
-    private function tempMaintenance(string $content): string
-    {
-        $path = tempnam(sys_get_temp_dir(), 'ptmaint');
-        file_put_contents($path, $content);
-
-        return $path;
-    }
-
-    public function test_remove_owned_maintenance_deletes_our_file(): void
-    {
-        $path = $this->tempMaintenance('<?php $upgrading = 100; ?>');
-        $this->assertTrue(papertrail_wordpress_agent_remove_owned_maintenance($path, '<?php $upgrading = 100; ?>'));
-        $this->assertFileDoesNotExist($path);
-    }
-
-    public function test_remove_owned_maintenance_keeps_someone_elses_file(): void
-    {
-        $path = $this->tempMaintenance('<?php $upgrading = 200; ?>');
-        $this->assertFalse(papertrail_wordpress_agent_remove_owned_maintenance($path, '<?php $upgrading = 100; ?>'));
-        $this->assertFileExists($path);
-        unlink($path);
-    }
-
-    public function test_remove_owned_maintenance_does_nothing_when_already_cleared(): void
-    {
-        $path = $this->tempMaintenance('<?php $upgrading = 100; ?>');
-        $this->assertFalse(papertrail_wordpress_agent_remove_owned_maintenance($path, null));
-        $this->assertFileExists($path);
-        unlink($path);
-    }
-
-    public function test_remove_owned_maintenance_missing_file(): void
-    {
-        $path = sys_get_temp_dir() . '/ptmaint-missing-' . uniqid();
-        $this->assertFalse(papertrail_wordpress_agent_remove_owned_maintenance($path, '<?php $upgrading = 100; ?>'));
     }
 
     public function test_can_roll_back(): void
@@ -500,64 +435,6 @@ final class PluginUpdateTest extends TestCase
         $this->assertFalse(papertrail_wordpress_agent_can_roll_back(false, '7.2', 'a/a.php'));
         $this->assertFalse(papertrail_wordpress_agent_can_roll_back(true, '6.5.5', 'a/a.php'));
         $this->assertFalse(papertrail_wordpress_agent_can_roll_back(true, '7.2', 'hello.php'));
-    }
-
-    public function test_scrape_health_transport_error(): void
-    {
-        $this->assertSame(
-            ['checked' => true, 'ok' => false, 'http_status' => null, 'error' => 'cURL error 28'],
-            papertrail_wordpress_agent_scrape_health(null, 'cURL error 28', ['found' => false, 'fatal' => false, 'message' => null])
-        );
-    }
-
-    public function test_scrape_health_markers_missing_keeps_status_and_explains(): void
-    {
-        $h = papertrail_wordpress_agent_scrape_health(200, null, ['found' => false, 'fatal' => false, 'message' => null]);
-        $this->assertTrue($h['checked']);
-        $this->assertFalse($h['ok']);
-        $this->assertSame(200, $h['http_status']);
-        $this->assertStringContainsString('fatal-error check result', $h['error']);
-    }
-
-    public function test_scrape_health_no_fatal_is_ok(): void
-    {
-        $this->assertSame(
-            ['checked' => true, 'ok' => true, 'http_status' => 200, 'error' => null],
-            papertrail_wordpress_agent_scrape_health(200, null, ['found' => true, 'fatal' => false, 'message' => null])
-        );
-    }
-
-    public function test_scrape_health_no_fatal_but_5xx_is_not_ok(): void
-    {
-        $h = papertrail_wordpress_agent_scrape_health(500, null, ['found' => true, 'fatal' => false, 'message' => null]);
-        $this->assertTrue($h['checked']);
-        $this->assertFalse($h['ok']);
-        $this->assertSame(500, $h['http_status']);
-        $this->assertStringContainsString('HTTP 500', $h['error']);
-    }
-
-    public function test_scrape_health_no_fatal_with_4xx_is_ok(): void
-    {
-        $this->assertSame(
-            ['checked' => true, 'ok' => true, 'http_status' => 404, 'error' => null],
-            papertrail_wordpress_agent_scrape_health(404, null, ['found' => true, 'fatal' => false, 'message' => null])
-        );
-    }
-
-    public function test_scrape_health_no_fatal_without_status_is_not_ok(): void
-    {
-        $h = papertrail_wordpress_agent_scrape_health(null, null, ['found' => true, 'fatal' => false, 'message' => null]);
-        $this->assertFalse($h['ok']);
-        $this->assertNull($h['http_status']);
-        $this->assertIsString($h['error']);
-    }
-
-    public function test_scrape_health_fatal_reports_message(): void
-    {
-        $this->assertSame(
-            ['checked' => true, 'ok' => false, 'http_status' => 500, 'error' => 'PHP Fatal error: x in a.php on line 1'],
-            papertrail_wordpress_agent_scrape_health(500, null, ['found' => true, 'fatal' => true, 'message' => 'PHP Fatal error: x in a.php on line 1'])
-        );
     }
 
     public function test_rollback_error_rolled_back(): void

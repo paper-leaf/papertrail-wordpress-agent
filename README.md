@@ -111,38 +111,33 @@ Decision rules:
 After the update, how the site is checked depends on the plugin:
 
 - **Active plugin in its own folder, on WordPress 6.6 or newer** (the same cases
-  core's background auto-updater covers): maintenance mode stays on while a
-  loopback request (30 s timeout) loads the home page using core's fatal-error
-  "scrape" protocol, which lets that one request past the maintenance page and
-  reports any PHP fatal error. If there is a fatal error, the previous version
-  is restored from the backup the upgrader made, and the call returns
+  core's background auto-updater covers): the site is checked with WordPress
+  core's own fatal-error check (`WP_Automatic_Updater::has_fatal_error()`),
+  with maintenance mode on, after the same 2 s wait core uses. It loads the
+  home page and reports any PHP fatal error. If it finds one, the previous
+  version is restored from the backup the upgrader made, and the call returns
   `papertrail_update_rolled_back` (or `papertrail_rollback_failed` if the
-  restore fails). If there is none, `health.ok` is `true`. If the loopback fails
-  or its response has no fatal-error result (a page cache or a host blocking
-  loopback requests, for example), **the update is kept** and `health.ok` is
-  `false` with the reason in `health.error`. This differs from core, which
-  rolls back in that case; on hosts that block loopbacks, core's behaviour
-  would mean a security fix never sticks.
-  A response with no fatal error but a 5xx status (or no status) is also
-  `health.ok: false` with the update kept; only a fatal error rolls back. As
-  in core, the check waits 2 s first so it doesn't run the old cached plugin
-  code, and forwards the request's HTTP Basic auth credentials (if any) so it
-  works on password-protected sites. Cookies aren't forwarded.
+  restore fails). As in core, **the update is also rolled back when the check
+  can't run** (the loopback request fails, for example on a host that blocks
+  loopbacks); `fatal_error` then carries the reason (on WordPress older than
+  7.2, a generic message). If the check passes, the plain health check below
+  runs and fills `health`.
 - **Inactive plugins, single-file plugins in the plugins root (core keeps no
-  backup of these), and WordPress older than 6.6**: no rollback. A plain
-  loopback request to the home page (15 s timeout) checks the site still
-  responds; a 5xx or a connection error is reported as a health failure.
+  backup of these), and WordPress older than 6.6**: no rollback, only the plain
+  health check.
 
-Both checks add a `papertrail_health` timestamp query argument and a
-`Cache-Control: no-cache` header so page caches don't answer for the site. They
-only cover the front-end home page, so a fatal error that only shows in
-wp-admin isn't caught.
+The plain health check is a loopback request to the home page (15 s timeout)
+with a `papertrail_health` timestamp query argument and a
+`Cache-Control: no-cache` header so page caches don't answer for the site. A
+5xx or a connection error is reported as a health failure; the update is kept.
+Both checks only cover the front-end home page, so a fatal error that only
+shows in wp-admin isn't caught.
 
 The update refreshes WordPress's update data first, then runs
 `Plugin_Upgrader::bulk_upgrade`, so a plugin that was active stays active. While
 an active plugin's files are swapped, visitors briefly see WordPress's
 maintenance mode page; for an active plugin that window also covers the
-fatal-error check (normally a few seconds, at most about 32 s). The update runs
+fatal-error check (normally a few seconds, at most about 52 s). The update runs
 inside the request and finishes even if PaperTrail disconnects; if the request
 times out, check the result with `GET /dependencies`. Every attempt that passes
 authentication is recorded in the `papertrail_wordpress_agent_update_log`
@@ -151,7 +146,8 @@ agent rebuilds WordPress's update data, so `/dependencies` isn't left reporting
 stale data.
 
 A call can take a wordpress.org update check, the download, the unzip and up to
-about 32 s of fatal-error check (15 s for the plain health check). Callers
+about 52 s of fatal-error check (core's 50 s loopback timeout plus its 2 s wait)
+and 15 s for the plain health check. Callers
 should allow at least 120 s; a host's PHP-FPM `request_terminate_timeout` can
 still cut a run short.
 
@@ -275,8 +271,8 @@ still update from `main`, not from releases.
   allowlist is the control.
 - **Rollback is limited to PHP fatal errors on the home page**, for active
   plugins in their own folder on WordPress 6.6+. A fatal error elsewhere (only
-  in wp-admin, only on some pages), a broken but non-fatal page, or a failed
-  check is reported, not reverted.
+  in wp-admin, only on some pages) or a broken but non-fatal page is reported,
+  not reverted. A fatal-error check that can't run rolls back, as in core.
 - **A git deploy may revert an update.** Plugins managed by git or Composer
   aren't detected; if a later deploy overwrites the update, `/dependencies`
   shows the regression.

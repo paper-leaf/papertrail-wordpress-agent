@@ -144,6 +144,22 @@ class WP_Upgrader
 }
 
 /**
+ * Stand-in for core's WP_Automatic_Updater: has_fatal_error() is protected and
+ * fatal_error_message private, as in core (7.2+). Both are driven by globals.
+ */
+class WP_Automatic_Updater
+{
+    private ?string $fatal_error_message = null;
+
+    protected function has_fatal_error()
+    {
+        $this->fatal_error_message = $GLOBALS['papertrail_test_core_fatal_message'] ?? null;
+
+        return (bool) ($GLOBALS['papertrail_test_core_fatal'] ?? false);
+    }
+}
+
+/**
  * Stand-in for WP_REST_Request. Headers are normalized the way WordPress does
  * it (lowercased, dashes to underscores) so get_header('papertrail_token') and
  * get_header('authorization') resolve regardless of input casing.
