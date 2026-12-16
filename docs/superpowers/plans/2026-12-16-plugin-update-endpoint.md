@@ -340,7 +340,7 @@ Expected results:
 5. `{"slug":"../x"}` → 400 `papertrail_invalid_slug`. `{"slug":["a"]}` → 400.
 6. `{"slug":"nope"}` → 404.
 7. Add `define('DISALLOW_FILE_MODS', true);` to `wp-config.php` → 409 `papertrail_file_mods_disallowed`. Then remove it.
-8. Manually `add_option('papertrail_wordpress_agent_update_lock', ['slug'=>'x','expires'=>time()+600])` (via `wp eval`) → 409 `papertrail_update_in_progress`. Then delete it.
+8. Manually `update_option('papertrail_wordpress_agent_update.lock', time(), false)` (via `wp eval`) → 409 `papertrail_update_in_progress`. Then delete it.
 9. Edit the cached transient's package URL for a plugin so it points to a 404 (`wp eval`), then update → 502 `papertrail_update_failed`, the lock option is gone, and the audit log has the entry.
 10. **Premium plugin:** on a site with Gravity Forms and a valid licence, plus an older Gravity Forms version installed, `{"slug":"gravityforms"}` → `updated`. With the licence key removed → `no_update_available` or `502 papertrail_update_failed` with a readable message. Record which one in the PR description, because the Laravel side tells users what to expect.
 
@@ -370,7 +370,7 @@ Put it below the token forms, shown whether or not a token is applied. If the lo
 
 - [ ] **Step 2: Clean up on uninstall**
 
-Add `'papertrail_wordpress_agent_update_lock'` and `'papertrail_wordpress_agent_update_log'` to `$papertrail_options` in `uninstall.php`.
+Add `'papertrail_wordpress_agent_update.lock'` (core lock option; see the Task 4 ruling) and `'papertrail_wordpress_agent_update_log'` to `$papertrail_options` in `uninstall.php`.
 
 - [ ] **Step 3: Update the plugin header and version**
 

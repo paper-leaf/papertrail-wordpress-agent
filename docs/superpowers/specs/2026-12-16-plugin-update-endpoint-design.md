@@ -64,7 +64,7 @@ Request body (JSON):
 1. Validate `slug` against the pattern. If it fails: `400 papertrail_invalid_slug`.
 2. Refuse if `DISALLOW_FILE_MODS` is true, or if `wp_is_file_mod_allowed('papertrail_plugin_update')` is false: `409 papertrail_file_mods_disallowed`.
 3. Resolve the slug to a plugin file with `get_plugins()`, using the existing `papertrail_wordpress_agent_plugin_slug()`. If there are 0 matches: `404 papertrail_plugin_not_found`. If there is more than one: `409 papertrail_plugin_ambiguous`. If the slug is the agent's own: `400 papertrail_self_update_refused`.
-4. Take a lock with a 10-minute TTL that also records the slug being updated. Use `add_option` (atomic, thanks to the unique option name) rather than a transient, which can race. An expired lock is cleared and re-taken. If it is already held: `409 papertrail_update_in_progress`. Release it on every path.
+4. Take core's atomic upgrader lock, `WP_Upgrader::create_lock('papertrail_wordpress_agent_update', 600)`. It uses `INSERT IGNORE` into the option `papertrail_wordpress_agent_update.lock`, and core clears a stale lock after 600 s. `add_option` isn't atomic: it reads first and then does an `INSERT … ON DUPLICATE KEY UPDATE`. If the lock is already held: `409 papertrail_update_in_progress`. Release it on every path.
 5. Call `ignore_user_abort(true)` and raise the time limit with `set_time_limit(300)` where the host allows it.
 6. Refresh update data with `wp_update_plugins()`, because CVE fixes are usually newer than the cached transient.
 7. Decide (an offered version counts as an update only if it is newer than the installed one):
@@ -72,8 +72,8 @@ Request body (JSON):
    - No newer version offered → `no_update_available` if a `min_version` was given (and not met), otherwise `already_current`.
    - Otherwise → update.
 8. Check the filesystem: `WP_Filesystem()` must succeed without credentials (direct access). There is no way to supply FTP credentials over REST. If it fails: `500 papertrail_filesystem_unavailable`.
-9. Run `Plugin_Upgrader::upgrade($file)` with a quiet skin (`WP_Ajax_Upgrader_Skin` or `Automatic_Upgrader_Skin`), and collect the skin's errors. If it fails: `502 papertrail_update_failed`, with the upgrader's messages.
-10. Re-read the installed version with `get_plugins()` (clear the `plugins` cache first). The plugin stays active if it was active before.
+9. Run `Plugin_Upgrader::bulk_upgrade([$file])` with a quiet skin, and collect the skin's errors. If it fails: `502 papertrail_update_failed`, with the upgrader's messages. Don't use `upgrade()`: outside cron it silently deactivates an active plugin, and nothing over REST would reactivate it (`deactivate_plugin_before_upgrade`, WP 6.8). `bulk_upgrade` is what core's AJAX updater uses. It turns on maintenance mode while an active plugin's files are swapped.
+10. Re-read the installed version with `get_plugins()` (clear the `plugins` cache first). With `bulk_upgrade` the plugin stays active if it was active before.
 11. Run a health check: `wp_remote_get(home_url('/'))` loopback, timeout 15 s. Record the HTTP status, and record a failure on a 5xx status or a connection error.
 12. Release the lock, append an audit record, and respond.
 
