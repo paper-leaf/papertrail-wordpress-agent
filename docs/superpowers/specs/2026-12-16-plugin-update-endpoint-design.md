@@ -1,7 +1,7 @@
 # Plugin update endpoint — design
 
 Date: 2026-12-16
-Status: draft, awaiting approval
+Status: approved
 
 ## Intent
 
@@ -45,7 +45,7 @@ Request body (JSON):
 
 | Field | Required | Notes |
 |---|---|---|
-| `slug` | yes | Must match `^[a-z0-9][a-z0-9._-]{0,199}$` (no slashes, no `..`) |
+| `slug` | yes | Must match `^[a-z0-9][a-z0-9._-]{0,199}$` (no slashes; the slug is only compared against installed plugins, never used in a path) |
 | `min_version` | no | The version that fixes the CVE; compared with `version_compare`. Must match `^[0-9A-Za-z.+-]{1,50}$`, else `400 papertrail_invalid_min_version` |
 
 ### Caller IP check (update route only)

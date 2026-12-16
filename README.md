@@ -106,7 +106,11 @@ Decision rules:
   is the common case when a CVE has no fix released yet.
 - Otherwise the plugin is updated, then a loopback request to the home page
   (15 s timeout) checks the site still responds. A 5xx or a connection error is
-  reported as a health failure.
+  reported as a health failure. The request adds a `papertrail_health`
+  timestamp query argument and a `Cache-Control: no-cache` header so page
+  caches don't answer for the site. It only covers the front-end home page, so
+  a fatal error that only shows in wp-admin isn't caught, and hosts that block
+  loopback requests report `health.ok: false`.
 
 The update refreshes WordPress's update data first, then runs
 `Plugin_Upgrader::bulk_upgrade`, so a plugin that was active stays active. While
@@ -115,7 +119,12 @@ maintenance mode page. The update runs inside the request and finishes even if
 PaperTrail disconnects; if the request times out, check the result with
 `GET /dependencies`. Every attempt that passes authentication is recorded in the
 `papertrail_wordpress_agent_update_log` option (last 50) and shown on the admin
-page.
+page. After a successful update the agent rebuilds WordPress's update data, so
+`/dependencies` isn't left reporting stale data.
+
+A call can take a wordpress.org update check, the download, the unzip and up to
+15 s of health check. Callers should allow at least 120 s; a host's PHP-FPM
+`request_terminate_timeout` can still cut a run short.
 
 ### Caller IP restriction
 
@@ -146,9 +155,9 @@ reached except through that proxy. Otherwise anyone can send the header and fake
 the IP.**
 
 On dual-stack servers `REMOTE_ADDR` may arrive as an IPv4-mapped IPv6 address
-(`::ffff:68.183.199.241`), which is not treated as equal to the IPv4 form and is
-rejected. Add that form to `PAPERTRAIL_WP_AGENT_ALLOWED_IPS`. The `client_ip` in
-the 403 response shows exactly what the site saw.
+(`::ffff:68.183.199.241`); IPv4-mapped addresses are matched to their IPv4 form
+automatically, in either direction. The `client_ip` in the 403 response shows
+exactly what the site saw.
 
 ## Admin page
 
@@ -159,7 +168,7 @@ Under **PaperTrail Agent** in the WordPress admin a site owner can:
 - run a "Test connection" check that confirms the agent endpoint is reachable
   and guarded,
 - review the **Security updates from PaperTrail** table: the last 50 update
-  attempts (time, plugin, outcome, versions, health).
+  attempts (time, plugin, outcome, versions, health, message).
 
 ## Updates
 
@@ -243,6 +252,18 @@ still update from `main`, not from releases.
 - **Premium plugins** (for example Gravity Forms) only update when the site has
   a valid licence. Gravity Forms caches its list of available versions for up
   to 24 hours, so a brand-new release can take up to a day to be offered.
+  An update is only offered if the plugin's own updater runs on this request.
+  Some premium updaters (for example the common Easy Digital Downloads Software
+  Licensing pattern) only register for logged-in admins or during cron, so over
+  this endpoint they can report `no_update_available` even when a fix exists.
+  Treat `no_update_available` for a premium plugin as "unknown".
+- **Multisite:** an update changes the plugin's code for the whole network, and
+  the maintenance page shows on every site while it runs. The audit entry is
+  recorded on the site that was called.
+- **Slug collisions:** an in-house plugin whose folder name matches an
+  unrelated wordpress.org plugin, and that has no `Update URI` header, can be
+  "updated" to that wordpress.org plugin, exactly as core's own updater would.
+  Don't allowlist in-house plugins that lack an `Update URI` header.
 - The agent never updates itself through this route, and only plugins are
   updated (not themes or core).
 - On upgrade and on uninstall the plugin deletes legacy credential options that
