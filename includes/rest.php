@@ -34,6 +34,15 @@ function papertrail_wordpress_agent_register_routes()
         'callback'            => 'papertrail_wordpress_agent_rest_dependencies',
         'permission_callback' => 'papertrail_wordpress_agent_check_token',
     ]);
+
+    // Update-plugin route - updates one installed plugin. Token, then caller IP.
+    // Params are validated in the callback, not via 'args', so unauthenticated
+    // callers never see validation errors.
+    register_rest_route(PAPERTRAIL_WP_AGENT_REST_NAMESPACE, '/update-plugin', [
+        'methods'             => 'POST',
+        'callback'            => 'papertrail_wordpress_agent_rest_update_plugin',
+        'permission_callback' => 'papertrail_wordpress_agent_check_update_permission',
+    ]);
 }
 
 /**

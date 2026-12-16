@@ -1,8 +1,8 @@
 <?php
 /**
  * Plugin Name:       PaperTrail WordPress Agent
- * Description:       Securely connects this WordPress site to PaperTrail, exposing read-only site and plugin data over an authenticated REST API.
- * Version:           1.4.0
+ * Description:       Securely connects this WordPress site to PaperTrail: reports site and plugin data, and applies PaperTrail-triggered plugin security updates, over an authenticated REST API.
+ * Version:           1.5.0
  * Requires at least: 5.6
  * Requires PHP:      7.4
  * Author:            Paper Leaf
@@ -13,7 +13,7 @@
 
 defined('ABSPATH') || exit;
 
-const PAPERTRAIL_WP_AGENT_VERSION                   = '1.4.0';
+const PAPERTRAIL_WP_AGENT_VERSION                   = '1.5.0';
 const PAPERTRAIL_WP_AGENT_FILE                      = __FILE__;
 const PAPERTRAIL_WP_AGENT_TOKEN_OPTION              = 'papertrail_wordpress_agent_token';
 const PAPERTRAIL_WP_AGENT_SAVE_ACTION               = 'papertrail_wordpress_agent_save';
@@ -23,6 +23,7 @@ const PAPERTRAIL_WP_AGENT_REST_NAMESPACE            = 'papertrail/v1';
 
 require plugin_dir_path(__FILE__) . 'plugin-update-checker/plugin-update-checker.php';
 require plugin_dir_path(__FILE__) . 'includes/rest.php';
+require plugin_dir_path(__FILE__) . 'includes/plugin-update.php';
 require plugin_dir_path(__FILE__) . 'includes/updates.php';
 
 /**

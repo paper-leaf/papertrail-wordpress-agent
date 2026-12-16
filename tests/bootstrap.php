@@ -53,6 +53,42 @@ function get_option($name, $default = false)
         : $default;
 }
 
+/**
+ * Option writes, backed by the same store as get_option(). add_option() fails
+ * when the key exists, like core's (non-racing) behaviour.
+ */
+function add_option($name, $value = '', $deprecated = '', $autoload = null)
+{
+    if (array_key_exists($name, $GLOBALS['papertrail_test_options'])) {
+        return false;
+    }
+    $GLOBALS['papertrail_test_options'][$name] = $value;
+
+    return true;
+}
+
+function update_option($name, $value, $autoload = null)
+{
+    $GLOBALS['papertrail_test_options'][$name] = $value;
+
+    return true;
+}
+
+function delete_option($name)
+{
+    if (! array_key_exists($name, $GLOBALS['papertrail_test_options'])) {
+        return false;
+    }
+    unset($GLOBALS['papertrail_test_options'][$name]);
+
+    return true;
+}
+
+function is_wp_error($thing)
+{
+    return $thing instanceof WP_Error;
+}
+
 function wp_strip_all_tags($string)
 {
     return trim(strip_tags((string) $string));
@@ -83,6 +119,44 @@ class WP_Error
     {
         return $this->data;
     }
+
+    public function get_error_message()
+    {
+        return $this->message;
+    }
+}
+
+/**
+ * Stand-in for core's WP_Upgrader lock: create_lock() fails while
+ * "<name>.lock" exists (no stale-lock handling; that is core's job).
+ */
+class WP_Upgrader
+{
+    public static function create_lock($lock_name, $release_timeout = null)
+    {
+        return add_option($lock_name . '.lock', time(), '', 'no');
+    }
+
+    public static function release_lock($lock_name)
+    {
+        return delete_option($lock_name . '.lock');
+    }
+}
+
+/**
+ * Stand-in for core's WP_Automatic_Updater: has_fatal_error() is protected and
+ * fatal_error_message private, as in core (7.2+). Both are driven by globals.
+ */
+class WP_Automatic_Updater
+{
+    private ?string $fatal_error_message = null;
+
+    protected function has_fatal_error()
+    {
+        $this->fatal_error_message = $GLOBALS['papertrail_test_core_fatal_message'] ?? null;
+
+        return (bool) ($GLOBALS['papertrail_test_core_fatal'] ?? false);
+    }
 }
 
 /**
@@ -93,12 +167,19 @@ class WP_Error
 class WP_REST_Request
 {
     private $headers = [];
+    private $params = [];
 
-    public function __construct(array $headers = [])
+    public function __construct(array $headers = [], array $params = [])
     {
         foreach ($headers as $key => $value) {
             $this->headers[$this->normalize($key)] = $value;
         }
+        $this->params = $params;
+    }
+
+    public function get_param($key)
+    {
+        return $this->params[$key] ?? null;
     }
 
     public function get_header($key)
@@ -115,3 +196,4 @@ class WP_REST_Request
 }
 
 require_once __DIR__ . '/../includes/rest.php';
+require_once __DIR__ . '/../includes/plugin-update.php';
