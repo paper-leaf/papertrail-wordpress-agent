@@ -6,6 +6,7 @@ use PHPUnit\Framework\TestCase;
 final class PluginUpdateTest extends TestCase
 {
     private const LOCK = 'papertrail_wordpress_agent_update.lock';
+    private const AUTO_LOCK = 'auto_updater.lock';
     private const OWN = 'papertrail-wordpress-agent/papertrail-wordpress-agent.php';
 
     public function test_valid_slugs(): void
@@ -344,6 +345,181 @@ final class PluginUpdateTest extends TestCase
         $this->assertFalse($ran);
         // The other holder's lock is untouched.
         $this->assertArrayHasKey(self::LOCK, $GLOBALS['papertrail_test_options']);
+    }
+
+    public function test_with_lock_returns_409_when_auto_updater_holds_its_lock(): void
+    {
+        $held = time();
+        $GLOBALS['papertrail_test_options'][self::AUTO_LOCK] = $held;
+        $ran = false;
+        $r = papertrail_wordpress_agent_with_update_lock('a', function () use (&$ran) {
+            $ran = true;
+            return [];
+        });
+        $this->assertInstanceOf(WP_Error::class, $r);
+        $this->assertSame('papertrail_update_in_progress', $r->get_error_code());
+        $this->assertSame("WordPress's own background updates are running. Try again later.", $r->get_error_message());
+        $this->assertSame(['status' => 409], $r->get_error_data());
+        $this->assertFalse($ran);
+        // Our lock is released; core's is untouched.
+        $this->assertArrayNotHasKey(self::LOCK, $GLOBALS['papertrail_test_options']);
+        $this->assertSame($held, $GLOBALS['papertrail_test_options'][self::AUTO_LOCK]);
+    }
+
+    public function test_with_lock_holds_both_locks_during_callback_and_releases_both(): void
+    {
+        $seen = null;
+        $r = papertrail_wordpress_agent_with_update_lock('a', function () use (&$seen) {
+            $seen = [
+                array_key_exists(self::LOCK, $GLOBALS['papertrail_test_options']),
+                array_key_exists(self::AUTO_LOCK, $GLOBALS['papertrail_test_options']),
+            ];
+            return ['ok' => 1];
+        });
+        $this->assertSame(['ok' => 1], $r);
+        $this->assertSame([true, true], $seen);
+        $this->assertArrayNotHasKey(self::LOCK, $GLOBALS['papertrail_test_options']);
+        $this->assertArrayNotHasKey(self::AUTO_LOCK, $GLOBALS['papertrail_test_options']);
+    }
+
+    public function test_with_lock_releases_both_locks_after_exception(): void
+    {
+        try {
+            papertrail_wordpress_agent_with_update_lock('a', function () {
+                throw new RuntimeException('boom');
+            });
+            $this->fail('Expected RuntimeException');
+        } catch (RuntimeException $e) {
+            $this->assertSame('boom', $e->getMessage());
+        }
+        $this->assertArrayNotHasKey(self::LOCK, $GLOBALS['papertrail_test_options']);
+        $this->assertArrayNotHasKey(self::AUTO_LOCK, $GLOBALS['papertrail_test_options']);
+    }
+
+    // --- Crash rollback helpers ---------------------------------------------------
+
+    private function scrape(string $key, string $json): string
+    {
+        return "<html>page\n###### wp_scraping_result_start:$key ######\n$json\n###### wp_scraping_result_end:$key ######\n";
+    }
+
+    public function test_scrape_result_markers_absent(): void
+    {
+        $this->assertSame(
+            ['found' => false, 'fatal' => false, 'message' => null],
+            papertrail_wordpress_agent_parse_scrape_result('<html>cached page</html>', 'abc')
+        );
+    }
+
+    public function test_scrape_result_true_is_not_fatal(): void
+    {
+        $this->assertSame(
+            ['found' => true, 'fatal' => false, 'message' => null],
+            papertrail_wordpress_agent_parse_scrape_result($this->scrape('abc', 'true'), 'abc')
+        );
+    }
+
+    public function test_scrape_result_fatal_keeps_first_line_of_message(): void
+    {
+        $json = '{"type":1,"message":"Uncaught Error: x\nStack trace...","file":"/p/a.php","line":7}';
+        $this->assertSame(
+            ['found' => true, 'fatal' => true, 'message' => 'PHP Fatal error: Uncaught Error: x in /p/a.php on line 7'],
+            papertrail_wordpress_agent_parse_scrape_result($this->scrape('abc', $json), 'abc')
+        );
+    }
+
+    public function test_scrape_result_other_key_is_not_found(): void
+    {
+        $json = '{"type":1,"message":"boom","file":"/p/a.php","line":7}';
+        $this->assertSame(
+            ['found' => false, 'fatal' => false, 'message' => null],
+            papertrail_wordpress_agent_parse_scrape_result($this->scrape('other', $json), 'abc')
+        );
+    }
+
+    public function test_scrape_result_malformed_json_is_found_not_fatal(): void
+    {
+        $this->assertSame(
+            ['found' => true, 'fatal' => false, 'message' => null],
+            papertrail_wordpress_agent_parse_scrape_result($this->scrape('abc', '{"type":1,'), 'abc')
+        );
+    }
+
+    public function test_can_roll_back(): void
+    {
+        $this->assertTrue(papertrail_wordpress_agent_can_roll_back(true, '6.6', 'a/a.php'));
+        $this->assertTrue(papertrail_wordpress_agent_can_roll_back(true, '7.2', 'a/a.php'));
+        $this->assertFalse(papertrail_wordpress_agent_can_roll_back(false, '7.2', 'a/a.php'));
+        $this->assertFalse(papertrail_wordpress_agent_can_roll_back(true, '6.5.5', 'a/a.php'));
+        $this->assertFalse(papertrail_wordpress_agent_can_roll_back(true, '7.2', 'hello.php'));
+    }
+
+    public function test_scrape_health_transport_error(): void
+    {
+        $this->assertSame(
+            ['checked' => true, 'ok' => false, 'http_status' => null, 'error' => 'cURL error 28'],
+            papertrail_wordpress_agent_scrape_health(null, 'cURL error 28', ['found' => false, 'fatal' => false, 'message' => null])
+        );
+    }
+
+    public function test_scrape_health_markers_missing_keeps_status_and_explains(): void
+    {
+        $h = papertrail_wordpress_agent_scrape_health(200, null, ['found' => false, 'fatal' => false, 'message' => null]);
+        $this->assertTrue($h['checked']);
+        $this->assertFalse($h['ok']);
+        $this->assertSame(200, $h['http_status']);
+        $this->assertStringContainsString('fatal-error check result', $h['error']);
+    }
+
+    public function test_scrape_health_no_fatal_is_ok(): void
+    {
+        $this->assertSame(
+            ['checked' => true, 'ok' => true, 'http_status' => 200, 'error' => null],
+            papertrail_wordpress_agent_scrape_health(200, null, ['found' => true, 'fatal' => false, 'message' => null])
+        );
+    }
+
+    public function test_scrape_health_fatal_reports_message(): void
+    {
+        $this->assertSame(
+            ['checked' => true, 'ok' => false, 'http_status' => 500, 'error' => 'PHP Fatal error: x in a.php on line 1'],
+            papertrail_wordpress_agent_scrape_health(500, null, ['found' => true, 'fatal' => true, 'message' => 'PHP Fatal error: x in a.php on line 1'])
+        );
+    }
+
+    public function test_rollback_error_rolled_back(): void
+    {
+        $e = papertrail_wordpress_agent_rollback_error('2.0.0', '1.0.0', 'PHP Fatal error: x in a.php on line 1', null);
+        $this->assertSame('papertrail_update_rolled_back', $e->get_error_code());
+        $this->assertSame([
+            'status' => 502,
+            'attempted_version' => '2.0.0',
+            'restored_version' => '1.0.0',
+            'fatal_error' => 'PHP Fatal error: x in a.php on line 1',
+        ], $e->get_error_data());
+        $this->assertStringContainsString('PHP Fatal error: x in a.php on line 1', $e->get_error_message());
+
+        // The audit entry carries the fatal error.
+        $entry = papertrail_wordpress_agent_audit_entry_for_response('a', '1.0.0', $e);
+        $this->assertSame('papertrail_update_rolled_back', $entry['outcome']);
+        $this->assertStringContainsString('PHP Fatal error: x in a.php on line 1', $entry['message']);
+    }
+
+    public function test_rollback_error_rollback_failed(): void
+    {
+        $e = papertrail_wordpress_agent_rollback_error('2.0.0', null, 'PHP Fatal error: x in a.php on line 1', 'Could not restore the original version of a.');
+        $this->assertSame('papertrail_rollback_failed', $e->get_error_code());
+        $this->assertSame([
+            'status' => 500,
+            'attempted_version' => '2.0.0',
+            'fatal_error' => 'PHP Fatal error: x in a.php on line 1',
+            'rollback_error' => 'Could not restore the original version of a.',
+        ], $e->get_error_data());
+
+        $entry = papertrail_wordpress_agent_audit_entry_for_response('a', '1.0.0', $e);
+        $this->assertSame('papertrail_rollback_failed', $entry['outcome']);
+        $this->assertStringContainsString('PHP Fatal error: x in a.php on line 1', $entry['message']);
+        $this->assertStringContainsString('Could not restore the original version of a.', $entry['message']);
     }
 
     // --- Audit log ------------------------------------------------------------

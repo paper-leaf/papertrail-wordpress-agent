@@ -88,9 +88,11 @@ Errors use the standard WordPress REST shape (`code`, `message`, `data.status`):
 | `papertrail_plugin_not_found` | 404 | No installed plugin has that slug |
 | `papertrail_plugin_ambiguous` | 409 | More than one installed plugin matches the slug |
 | `papertrail_file_mods_disallowed` | 409 | `DISALLOW_FILE_MODS` is set, or file changes are otherwise blocked |
-| `papertrail_update_in_progress` | 409 | Another update is running (lock held, cleared after 10 minutes) |
+| `papertrail_update_in_progress` | 409 | Another update through this endpoint is running (lock held, cleared after 10 minutes), or WordPress's own background updates are running (core's `auto_updater` lock) |
 | `papertrail_filesystem_unavailable` | 500 | WordPress can't write files directly (it would need FTP credentials) |
 | `papertrail_update_failed` | 502 | The upgrader failed; the message carries its reasons |
+| `papertrail_update_rolled_back` | 502 | The new version caused a PHP fatal error on the home page, so the previous version was restored. `data`: `attempted_version`, `restored_version`, `fatal_error` |
+| `papertrail_rollback_failed` | 500 | The new version caused a fatal error **and the previous version could not be restored**. The site may be down; needs urgent attention. `data`: `attempted_version`, `fatal_error`, `rollback_error` |
 | `papertrail_ip_not_allowed` | 403 | Valid token, but the caller IP isn't allowed; `data.client_ip` is the IP the site saw |
 
 A missing or bad token gets the same `401` as every other route.
@@ -104,18 +106,38 @@ Decision rules:
 - No newer version offered: `no_update_available` if a `min_version` was given
   (and isn't met), otherwise `already_current`. This is a `200`, not an error; it
   is the common case when a CVE has no fix released yet.
-- Otherwise the plugin is updated, then a loopback request to the home page
-  (15 s timeout) checks the site still responds. A 5xx or a connection error is
-  reported as a health failure. The request adds a `papertrail_health`
-  timestamp query argument and a `Cache-Control: no-cache` header so page
-  caches don't answer for the site. It only covers the front-end home page, so
-  a fatal error that only shows in wp-admin isn't caught, and hosts that block
-  loopback requests report `health.ok: false`.
+- Otherwise the plugin is updated and checked (see below).
+
+After the update, how the site is checked depends on the plugin:
+
+- **Active plugin in its own folder, on WordPress 6.6 or newer** (the same cases
+  core's background auto-updater covers): maintenance mode stays on while a
+  loopback request (30 s timeout) loads the home page using core's fatal-error
+  "scrape" protocol, which lets that one request past the maintenance page and
+  reports any PHP fatal error. If there is a fatal error, the previous version
+  is restored from the backup the upgrader made, and the call returns
+  `papertrail_update_rolled_back` (or `papertrail_rollback_failed` if the
+  restore fails). If there is none, `health.ok` is `true`. If the loopback fails
+  or its response has no fatal-error result (a page cache or a host blocking
+  loopback requests, for example), **the update is kept** and `health.ok` is
+  `false` with the reason in `health.error`. This differs from core, which
+  rolls back in that case; on hosts that block loopbacks, core's behaviour
+  would mean a security fix never sticks.
+- **Inactive plugins, single-file plugins in the plugins root (core keeps no
+  backup of these), and WordPress older than 6.6**: no rollback. A plain
+  loopback request to the home page (15 s timeout) checks the site still
+  responds; a 5xx or a connection error is reported as a health failure.
+
+Both checks add a `papertrail_health` timestamp query argument and a
+`Cache-Control: no-cache` header so page caches don't answer for the site. They
+only cover the front-end home page, so a fatal error that only shows in
+wp-admin isn't caught.
 
 The update refreshes WordPress's update data first, then runs
 `Plugin_Upgrader::bulk_upgrade`, so a plugin that was active stays active. While
 an active plugin's files are swapped, visitors briefly see WordPress's
-maintenance mode page. The update runs inside the request and finishes even if
+maintenance mode page; for an active plugin that window also covers the
+fatal-error check (normally a second or two, at most about 30 s). The update runs inside the request and finishes even if
 PaperTrail disconnects; if the request times out, check the result with
 `GET /dependencies`. Every attempt that passes authentication is recorded in the
 `papertrail_wordpress_agent_update_log` option (last 50) and shown on the admin
@@ -123,7 +145,7 @@ page. After a successful update the agent rebuilds WordPress's update data, so
 `/dependencies` isn't left reporting stale data.
 
 A call can take a wordpress.org update check, the download, the unzip and up to
-15 s of health check. Callers should allow at least 120 s; a host's PHP-FPM
+30 s of fatal-error check (15 s for the plain health check). Callers should allow at least 120 s; a host's PHP-FPM
 `request_terminate_timeout` can still cut a run short.
 
 ### Caller IP restriction
@@ -244,8 +266,10 @@ still update from `main`, not from releases.
 - **There is no local opt-in.** Every site running the agent accepts update
   calls from an allowed IP with a valid token. PaperTrail's global per-plugin
   allowlist is the control.
-- **There is no rollback.** If the health check fails, the failure is reported
-  and nothing is reverted.
+- **Rollback is limited to PHP fatal errors on the home page**, for active
+  plugins in their own folder on WordPress 6.6+. A fatal error elsewhere (only
+  in wp-admin, only on some pages), a broken but non-fatal page, or a failed
+  check is reported, not reverted.
 - **A git deploy may revert an update.** Plugins managed by git or Composer
   aren't detected; if a later deploy overwrites the update, `/dependencies`
   shows the regression.

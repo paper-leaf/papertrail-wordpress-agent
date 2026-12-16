@@ -113,6 +113,146 @@ function papertrail_wordpress_agent_health_result($checked, $http_status, $error
 }
 
 /**
+ * Read the fatal-error result core prints into a scrape loopback response
+ * (wp_finalize_scraping_edited_file_errors()), as
+ * WP_Automatic_Updater::has_fatal_error() does. Only a fatal error has a
+ * `type` key; core prints `true` when there was none.
+ *
+ * @param string $body Response body.
+ * @param string $key  The scrape key sent with the request.
+ * @return array{found: bool, fatal: bool, message: string|null} found is false
+ *         when the markers for $key are missing (cache, host block, maintenance
+ *         page). message is "PHP Fatal error: <first line> in <file> on line
+ *         <line>" when fatal; later lines are a stack trace that can hold
+ *         argument values.
+ */
+function papertrail_wordpress_agent_parse_scrape_result(string $body, string $key): array
+{
+    $none = ['found' => false, 'fatal' => false, 'message' => null];
+
+    $start = "###### wp_scraping_result_start:$key ######";
+    $end = "###### wp_scraping_result_end:$key ######";
+
+    $from = strpos($body, $start);
+    if ($from === false) {
+        return $none;
+    }
+    $from += strlen($start);
+
+    $to = strpos($body, $end, $from);
+    if ($to === false) {
+        return $none;
+    }
+
+    $result = json_decode(trim(substr($body, $from, $to - $from)), true);
+    if (! is_array($result) || ! isset($result['type'])) {
+        return ['found' => true, 'fatal' => false, 'message' => null];
+    }
+
+    $message = isset($result['message']) && is_scalar($result['message']) ? (string) $result['message'] : '';
+
+    return [
+        'found' => true,
+        'fatal' => true,
+        'message' => sprintf(
+            'PHP Fatal error: %s in %s on line %d',
+            explode("\n", $message, 2)[0],
+            isset($result['file']) && is_string($result['file']) ? $result['file'] : 'unknown',
+            isset($result['line']) && is_numeric($result['line']) ? (int) $result['line'] : 0
+        ),
+    ];
+}
+
+/**
+ * Whether an update can be checked for a fatal error and rolled back, as
+ * core's auto-updater does: the plugin was active before the update, core is
+ * 6.6+ (restore_temp_backup() takes a list), and the plugin has its own folder
+ * (core makes no backup of single-file plugins in the plugins root).
+ */
+function papertrail_wordpress_agent_can_roll_back(bool $was_active, string $wp_version, string $file): bool
+{
+    return $was_active && version_compare($wp_version, '6.6', '>=') && dirname($file) !== '.';
+}
+
+/**
+ * Health result for the scrape loopback. No fatal error is ok; a fatal error,
+ * a transport error or missing scrape markers is not. Missing markers keep the
+ * update (we can't tell), unlike core, which rolls back.
+ *
+ * @param int|null    $http_status
+ * @param string|null $transport_error
+ * @param array       $parsed parse_scrape_result() output.
+ * @return array health_result() shape.
+ */
+function papertrail_wordpress_agent_scrape_health(?int $http_status, ?string $transport_error, array $parsed): array
+{
+    if ($transport_error !== null) {
+        $error = $transport_error;
+    } elseif (! $parsed['found']) {
+        $error = 'The home page response had no fatal-error check result (a page cache or the host may be blocking the check), so the update was kept.';
+    } elseif ($parsed['fatal']) {
+        $error = (string) $parsed['message'];
+    } else {
+        $error = null;
+    }
+
+    return [
+        'checked' => true,
+        'ok' => $error === null,
+        'http_status' => $http_status,
+        'error' => $error,
+    ];
+}
+
+/**
+ * The error returned when an update caused a fatal error.
+ *
+ * @param string      $attempted        Version the update installed.
+ * @param string|null $restored         Version installed after the restore.
+ * @param string      $fatal            parse_scrape_result() message.
+ * @param string|null $rollback_error   null if the restore worked.
+ * @return WP_Error papertrail_update_rolled_back (502) or
+ *                  papertrail_rollback_failed (500). The message carries the
+ *                  fatal error so the audit entry records it.
+ */
+function papertrail_wordpress_agent_rollback_error(string $attempted, ?string $restored, string $fatal, ?string $rollback_error)
+{
+    if ($rollback_error === null) {
+        return new WP_Error(
+            'papertrail_update_rolled_back',
+            sprintf(
+                __('Version %1$s caused a fatal error, so version %2$s was restored. %3$s', 'papertrail-wordpress-agent'),
+                $attempted,
+                (string) $restored,
+                $fatal
+            ),
+            [
+                'status' => 502,
+                'attempted_version' => $attempted,
+                'restored_version' => $restored,
+                'fatal_error' => $fatal,
+            ]
+        );
+    }
+
+    return new WP_Error(
+        'papertrail_rollback_failed',
+        sprintf(
+            __('Version %1$s caused a fatal error and the previous version could not be restored; the site may be down. %2$s Restore error: %3$s', 'papertrail-wordpress-agent'),
+            $attempted,
+            $fatal,
+            $rollback_error
+        ),
+        [
+            'status' => 500,
+            'attempted_version' => $attempted,
+            'fatal_error' => $fatal,
+            'rollback_error' => $rollback_error,
+        ]
+    );
+}
+
+/**
  * Build the success response body for an update request.
  *
  * @param array $facts status, slug, plugin_file, active, previous_version,
@@ -348,9 +488,14 @@ if (! defined('PAPERTRAIL_WP_AGENT_UPDATE_LOG_OPTION')) {
  * wp-admin/includes/class-wp-upgrader.php first. The lock stores a timestamp,
  * not the slug; $slug is kept for the call contract.
  *
+ * After our own lock it also takes core's 'auto_updater' lock (core's default
+ * release timeout), the one WP_Automatic_Updater::run() holds, so our updates
+ * and core's background updates never overlap and remove each other's
+ * .maintenance file. Both are released on every path, ours last.
+ *
  * @param string   $slug
  * @param callable $fn
- * @return mixed $fn()'s result, or a 409 WP_Error if the lock is held.
+ * @return mixed $fn()'s result, or a 409 WP_Error if either lock is held.
  */
 function papertrail_wordpress_agent_with_update_lock(string $slug, callable $fn)
 {
@@ -363,7 +508,19 @@ function papertrail_wordpress_agent_with_update_lock(string $slug, callable $fn)
     }
 
     try {
-        return $fn();
+        if (! WP_Upgrader::create_lock('auto_updater')) {
+            return new WP_Error(
+                'papertrail_update_in_progress',
+                __("WordPress's own background updates are running. Try again later.", 'papertrail-wordpress-agent'),
+                ['status' => 409]
+            );
+        }
+
+        try {
+            return $fn();
+        } finally {
+            WP_Upgrader::release_lock('auto_updater');
+        }
     } finally {
         WP_Upgrader::release_lock(PAPERTRAIL_WP_AGENT_UPDATE_LOCK_NAME);
     }
@@ -618,6 +775,10 @@ function papertrail_wordpress_agent_update_locked($slug, $file, $min, array &$co
         );
     }
 
+    // Whether the plugin was active before the update decides the fatal-error
+    // check in Step 11, as in core's auto-updater.
+    $was_active = papertrail_wordpress_agent_is_plugin_file_active($file);
+
     // Step 9: upgrade. bulk_upgrade() (as core's AJAX updater uses) keeps an
     // active plugin active; upgrade() deactivates it outside cron and relies on
     // a browser redirect to reactivate it.
@@ -646,8 +807,24 @@ function papertrail_wordpress_agent_update_locked($slug, $file, $min, array &$co
     $after = get_plugins();
     $current = isset($after[$file]['Version']) ? (string) $after[$file]['Version'] : '';
 
-    // Step 11: loopback health check.
-    $health = papertrail_wordpress_agent_run_health_check();
+    // Step 11: for an active plugin in its own folder on 6.6+, check the home
+    // page for a fatal error and restore the previous version if there is
+    // one (core's auto-updater pattern). Otherwise the plain health check.
+    $rollback = null;
+    if (papertrail_wordpress_agent_can_roll_back($was_active, (string) get_bloginfo('version'), $file)) {
+        $check = papertrail_wordpress_agent_fatal_check_and_restore($upgrader, $file, $previous);
+        $health = $check['health'];
+        if ($check['fatal_error'] !== null) {
+            $rollback = papertrail_wordpress_agent_rollback_error(
+                $current !== '' ? $current : $available,
+                $check['restored_version'],
+                $check['fatal_error'],
+                $check['rollback_error']
+            );
+        }
+    } else {
+        $health = papertrail_wordpress_agent_run_health_check();
+    }
 
     // bulk_upgrade() ends with wp_clean_plugins_cache(true), which deletes
     // the update_plugins transient. wp-admin rebuilds it from
@@ -655,6 +832,10 @@ function papertrail_wordpress_agent_update_locked($slug, $file, $min, array &$co
     // REST, so rebuild it here or /dependencies reports stale data until cron.
     // Done after the health check so a slow wordpress.org call doesn't delay it.
     wp_update_plugins();
+
+    if ($rollback !== null) {
+        return $rollback;
+    }
 
     return papertrail_wordpress_agent_build_update_result([
         'status' => 'updated',
@@ -774,4 +955,137 @@ function papertrail_wordpress_agent_run_health_check()
     }
 
     return papertrail_wordpress_agent_health_result(true, $code, null);
+}
+
+/**
+ * Check the home page for a fatal error after updating an active plugin, and
+ * restore the previous version from the upgrader's temporary backup if there
+ * is one. Mirrors WP_Automatic_Updater::update() (WP 6.6+): maintenance mode
+ * stays on for the check and the restore, and is always turned off before
+ * this returns or throws.
+ *
+ * @param Plugin_Upgrader $upgrader The upgrader that ran bulk_upgrade().
+ * @param string          $file     Plugin file (in its own folder).
+ * @param string          $previous Version installed before the update.
+ * @return array{health: array, fatal_error: string|null, restored_version: string|null, rollback_error: string|null}
+ */
+function papertrail_wordpress_agent_fatal_check_and_restore($upgrader, $file, $previous)
+{
+    // bulk_upgrade() has already turned maintenance mode off.
+    $upgrader->maintenance_mode(true);
+
+    try {
+        $check = papertrail_wordpress_agent_run_fatal_check();
+        $out = [
+            'health' => $check['health'],
+            'fatal_error' => null,
+            'restored_version' => null,
+            'rollback_error' => null,
+        ];
+
+        if (! $check['fatal']) {
+            return $out;
+        }
+        $out['fatal_error'] = $check['message'];
+
+        // Same shape as the hook_extra temp_backup bulk_upgrade() made.
+        $backup = [['dir' => 'plugins', 'slug' => dirname($file), 'src' => WP_PLUGIN_DIR]];
+        $restored = $upgrader->restore_temp_backup($backup);
+
+        wp_clean_plugins_cache(false);
+        $after = get_plugins();
+        $version = isset($after[$file]['Version']) ? (string) $after[$file]['Version'] : null;
+
+        if (is_wp_error($restored)) {
+            $out['rollback_error'] = implode('; ', $restored->get_error_messages());
+        } elseif ($restored !== true) {
+            $out['rollback_error'] = 'WordPress did not attempt the restore.';
+        } elseif ($version !== $previous) {
+            // restore_temp_backup() reports success when there is no backup.
+            $out['rollback_error'] = sprintf('No backup was restored; the installed version is %s.', $version === null ? 'unknown' : $version);
+        } else {
+            $out['restored_version'] = $version;
+            // run() also deletes the backup on shutdown, so a failure here
+            // only leaves it until then.
+            $upgrader->delete_temp_backup($backup);
+        }
+
+        return $out;
+    } finally {
+        // Always, including on a Throwable (which then propagates).
+        $upgrader->maintenance_mode(false);
+    }
+}
+
+/**
+ * Loopback to the home page using core's scrape protocol, as
+ * WP_Automatic_Updater::has_fatal_error() does (it is protected, and treats a
+ * failed loopback as a fatal error). The scrape key and nonce come from the
+ * .maintenance file and let this one request past the maintenance page. Call
+ * only while maintenance mode is on.
+ *
+ * @return array{fatal: bool, message: string|null, health: array}
+ */
+function papertrail_wordpress_agent_run_fatal_check()
+{
+    $upgrading = papertrail_wordpress_agent_read_upgrading();
+    if ($upgrading === null) {
+        return [
+            'fatal' => false,
+            'message' => null,
+            'health' => papertrail_wordpress_agent_health_result(true, null, 'The maintenance file could not be read, so the fatal-error check did not run.'),
+        ];
+    }
+
+    $key = md5((string) $upgrading);
+    $nonce = (string) $upgrading;
+    $transient = 'scrape_key_' . $key;
+    set_transient($transient, $nonce, 30);
+
+    try {
+        $url = add_query_arg([
+            'wp_scrape_key' => $key,
+            'wp_scrape_nonce' => $nonce,
+            'papertrail_health' => time(),
+        ], home_url('/'));
+
+        $response = wp_remote_get($url, [
+            'timeout' => 30,
+            'headers' => ['Cache-Control' => 'no-cache'],
+            'sslverify' => apply_filters('https_local_ssl_verify', false, $url),
+        ]);
+    } finally {
+        delete_transient($transient);
+    }
+
+    if (is_wp_error($response)) {
+        $parsed = ['found' => false, 'fatal' => false, 'message' => null];
+        $health = papertrail_wordpress_agent_scrape_health(null, $response->get_error_message(), $parsed);
+    } else {
+        $code = (int) wp_remote_retrieve_response_code($response);
+        $parsed = papertrail_wordpress_agent_parse_scrape_result((string) wp_remote_retrieve_body($response), $key);
+        $health = papertrail_wordpress_agent_scrape_health($code === 0 ? null : $code, null, $parsed);
+    }
+
+    return ['fatal' => $parsed['fatal'], 'message' => $parsed['message'], 'health' => $health];
+}
+
+/**
+ * The $upgrading timestamp from ABSPATH/.maintenance, read the way core reads
+ * it (wp_is_maintenance_mode(), has_fatal_error()), or null.
+ *
+ * @return int|null
+ */
+function papertrail_wordpress_agent_read_upgrading()
+{
+    $upgrading = null;
+    $maintenance_file = ABSPATH . '.maintenance';
+
+    if (! file_exists($maintenance_file)) {
+        return null;
+    }
+
+    require $maintenance_file;
+
+    return is_int($upgrading) ? $upgrading : null;
 }
