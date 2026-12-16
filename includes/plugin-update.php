@@ -132,15 +132,21 @@ function papertrail_wordpress_agent_can_roll_back(bool $was_active, string $wp_v
  * @param string|null $rollback_error   null if the restore worked.
  * @return WP_Error papertrail_update_rolled_back (502) or
  *                  papertrail_rollback_failed (500). The message carries the
- *                  fatal error so the audit entry records it.
+ *                  fatal error so the audit entry records it. It only says
+ *                  "caused a fatal error" when core reported one; core's check
+ *                  is also true when its loopback request failed.
  */
 function papertrail_wordpress_agent_rollback_error(string $attempted, ?string $restored, string $fatal, ?string $rollback_error)
 {
+    $is_fatal = strpos($fatal, 'PHP Fatal error') === 0;
+
     if ($rollback_error === null) {
         return new WP_Error(
             'papertrail_update_rolled_back',
             sprintf(
-                __('Version %1$s caused a fatal error, so version %2$s was restored. %3$s', 'papertrail-wordpress-agent'),
+                $is_fatal
+                    ? __('Version %1$s caused a fatal error, so version %2$s was restored. %3$s', 'papertrail-wordpress-agent')
+                    : __('Version %1$s did not pass WordPress\'s fatal-error check, so version %2$s was restored. %3$s', 'papertrail-wordpress-agent'),
                 $attempted,
                 (string) $restored,
                 $fatal
@@ -157,7 +163,9 @@ function papertrail_wordpress_agent_rollback_error(string $attempted, ?string $r
     return new WP_Error(
         'papertrail_rollback_failed',
         sprintf(
-            __('Version %1$s caused a fatal error and the previous version could not be restored; the site may be down. %2$s Restore error: %3$s', 'papertrail-wordpress-agent'),
+            $is_fatal
+                ? __('Version %1$s caused a fatal error and the previous version could not be restored; the site may be down. %2$s Restore error: %3$s', 'papertrail-wordpress-agent')
+                : __('Version %1$s did not pass WordPress\'s fatal-error check and the previous version could not be restored; the site may be down. %2$s Restore error: %3$s', 'papertrail-wordpress-agent'),
             $attempted,
             $fatal,
             $rollback_error
@@ -611,6 +619,7 @@ function papertrail_wordpress_agent_perform_update(WP_REST_Request $request, arr
     require_once ABSPATH . 'wp-admin/includes/file.php';
     require_once ABSPATH . 'wp-admin/includes/misc.php';
     require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader.php';
+    // Backstop only: class-wp-upgrader.php normally loads this class itself.
     if (! class_exists('WP_Automatic_Updater')) {
         require_once ABSPATH . 'wp-admin/includes/class-wp-automatic-updater.php';
     }

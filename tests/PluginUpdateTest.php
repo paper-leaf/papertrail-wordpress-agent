@@ -177,6 +177,7 @@ final class PluginUpdateTest extends TestCase
             unset($_SERVER['REMOTE_ADDR']);
         }
         $GLOBALS['papertrail_test_options'] = [];
+        unset($GLOBALS['papertrail_test_core_fatal'], $GLOBALS['papertrail_test_core_fatal_message']);
         parent::tearDown();
     }
 
@@ -470,6 +471,38 @@ final class PluginUpdateTest extends TestCase
         $this->assertSame('papertrail_rollback_failed', $entry['outcome']);
         $this->assertStringContainsString('PHP Fatal error: x in a.php on line 1', $entry['message']);
         $this->assertStringContainsString('Could not restore the original version of a.', $entry['message']);
+    }
+
+    public function test_rollback_messages_say_fatal_error_for_a_real_fatal(): void
+    {
+        $fatal = 'PHP Fatal error: x in a.php on line 1';
+        $this->assertStringStartsWith(
+            'Version 2.0.0 caused a fatal error, so version 1.0.0 was restored.',
+            papertrail_wordpress_agent_rollback_error('2.0.0', '1.0.0', $fatal, null)->get_error_message()
+        );
+        $this->assertStringStartsWith(
+            'Version 2.0.0 caused a fatal error and the previous version could not be restored',
+            papertrail_wordpress_agent_rollback_error('2.0.0', null, $fatal, 'nope')->get_error_message()
+        );
+    }
+
+    public function test_rollback_messages_are_neutral_when_the_check_failed(): void
+    {
+        $reason = 'The loopback request to check for fatal errors failed: cURL error 28';
+
+        $e = papertrail_wordpress_agent_rollback_error('2.0.0', '1.0.0', $reason, null);
+        $this->assertSame(
+            "Version 2.0.0 did not pass WordPress's fatal-error check, so version 1.0.0 was restored. $reason",
+            $e->get_error_message()
+        );
+        $this->assertSame($reason, $e->get_error_data()['fatal_error']);
+
+        $f = papertrail_wordpress_agent_rollback_error('2.0.0', null, $reason, 'nope');
+        $this->assertStringStartsWith(
+            "Version 2.0.0 did not pass WordPress's fatal-error check and the previous version could not be restored; the site may be down. $reason",
+            $f->get_error_message()
+        );
+        $this->assertStringNotContainsString('caused a fatal error', $f->get_error_message());
     }
 
     // --- Audit log ------------------------------------------------------------

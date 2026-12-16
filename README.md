@@ -117,11 +117,12 @@ After the update, how the site is checked depends on the plugin:
   home page and reports any PHP fatal error. If it finds one, the previous
   version is restored from the backup the upgrader made, and the call returns
   `papertrail_update_rolled_back` (or `papertrail_rollback_failed` if the
-  restore fails). As in core, **the update is also rolled back when the check
-  can't run** (the loopback request fails, for example on a host that blocks
-  loopbacks); `fatal_error` then carries the reason (on WordPress older than
-  7.2, a generic message). If the check passes, the plain health check below
-  runs and fills `health`.
+  restore fails). As in core, **the update is also rolled back when the
+  loopback request fails** (a timeout, or a host that blocks loopbacks);
+  `fatal_error` then carries the reason (on WordPress older than 7.2, a generic
+  message). A response without a check result (a page cache answering, for
+  example) counts as no fatal error, as in core, and the update is kept. If no
+  fatal error is found, the plain health check below runs and fills `health`.
 - **Inactive plugins, single-file plugins in the plugins root (core keeps no
   backup of these), and WordPress older than 6.6**: no rollback, only the plain
   health check.
@@ -272,7 +273,8 @@ still update from `main`, not from releases.
 - **Rollback is limited to PHP fatal errors on the home page**, for active
   plugins in their own folder on WordPress 6.6+. A fatal error elsewhere (only
   in wp-admin, only on some pages) or a broken but non-fatal page is reported,
-  not reverted. A fatal-error check that can't run rolls back, as in core.
+  not reverted. A failed loopback request rolls back, as in core; a response
+  without a check result (a page cache, for example) does not.
 - **A git deploy may revert an update.** Plugins managed by git or Composer
   aren't detected; if a later deploy overwrites the update, `/dependencies`
   shows the regression.
