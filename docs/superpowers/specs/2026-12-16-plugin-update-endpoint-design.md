@@ -110,7 +110,33 @@ Both are audited with the fatal error message.
 **Cost.** For active plugins, the maintenance window now also covers the check: normally a second or two, at most about 30 s.
 
 
-### Success response (200)
+### Amendment: use core's fatal check, and roll back like core (2026-12-16)
+
+Supersedes the custom scrape implementation and the "keep the update when the check can't run" ruling in the section above. The user asked to roll back like WordPress does, as simply as possible, through core APIs.
+
+- **The check is core's `WP_Automatic_Updater::has_fatal_error()`.** It's protected, so call it through a closure bound to a new `WP_Automatic_Updater` (`Closure::bind(..., $updater, WP_Automatic_Updater::class)`). Read `fatal_error_message` only if `property_exists` (WordPress 7.2+). On older versions, use a generic message.
+- **Rollback rule is core's.** A detected fatal, a failed loopback, or anything else `has_fatal_error()` returns true for triggers a restore. A response with no check result counts as no fatal, as in core.
+- **Not `WP_Automatic_Updater::update()`.** Over REST it uses `upgrade()`, which deactivates the plugin outside cron and so hides the crash. It also refuses VCS checkouts and plugins that aren't opted in to auto-updates.
+- **Sequence**, after a successful `bulk_upgrade`, when `can_roll_back()`:
+  1. `maintenance_mode(true)`
+  2. invalidate opcache for `ABSPATH . '.maintenance'`
+  3. `sleep(2)`, as core does
+  4. call core's check
+  5. if it returns true, call `restore_temp_backup` / `delete_temp_backup` and verify the restore by re-reading the version
+  6. `maintenance_mode(false)` in `finally`
+  
+  Then run the existing plain health check for every path that kept the update.
+- **Removed as no longer needed:**
+  - our scrape parsing and fatal-check health helpers, the Basic-auth forwarding and the nonce handling (core does all of these)
+  - the shutdown-function cleanup of `.maintenance` (core relies on its 10-minute expiry)
+- **Kept:**
+  - the shared `auto_updater` lock and its 409
+  - `can_roll_back()`
+  - restore verification
+  - both error codes and their data shapes
+  - the opcache invalidation
+
+
 
 ```json
 {

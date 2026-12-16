@@ -451,3 +451,35 @@ Added after the final review, from comparing our flow with core's updaters. Spec
 - [ ] **Step 6: Commit.**
 
 The manual crash test is the controller's: a local zip of a plugin version that fatals on load, offered through a test mu-plugin.
+
+---
+
+### Task 7: Replace the custom fatal check with core's `has_fatal_error()`
+
+Spec: the "Amendment: use core's fatal check, and roll back like core" section.
+
+**Files:** modify `includes/plugin-update.php`, `tests/PluginUpdateTest.php`, `tests/bootstrap.php`, `README.md`.
+
+**Interfaces:**
+- Produces `papertrail_wordpress_agent_core_fatal_check(): array`, which returns `['fatal' => bool, 'message' => ?string]`. It binds a closure to `new WP_Automatic_Updater()` with scope `WP_Automatic_Updater::class`, calls `has_fatal_error()`, and reads `fatal_error_message` only when `property_exists`. When `fatal` is true and there is no message, `message` is `'A fatal error was detected, or the check for one could not run.'`.
+- Keeps unchanged:
+  - `can_roll_back`
+  - the lock helpers and the 409
+  - the codes `papertrail_update_rolled_back` (502) and `papertrail_rollback_failed` (500), with their data keys
+  - restore verification
+  - the opcache invalidation helper
+
+- [ ] **Step 1: Tests.**
+  - Add a `WP_Automatic_Updater` stub in `bootstrap.php` with a protected `has_fatal_error()` and a private `?string $fatal_error_message`, both driven by globals.
+  - Test `core_fatal_check`:
+    - fatal with a message
+    - fatal without a message, which gets the generic message
+    - no fatal
+  - Delete the tests for removed helpers.
+- [ ] **Step 2: Implement.**
+  - Replace the custom scrape path with the amendment's sequence.
+  - Delete the helpers the amendment lists as removed.
+  - After the fatal check passes, run the existing `run_health_check()`.
+- [ ] **Step 3: README.** Say that rollback uses WordPress core's own check and that it rolls back when the check cannot run, as core does. Remove the Basic-auth sentence and the "deliberate difference" wording.
+- [ ] **Step 4:** Lint and `composer test`.
+- [ ] **Step 5:** Commit.
