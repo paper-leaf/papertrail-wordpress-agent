@@ -226,6 +226,22 @@ final class PluginUpdateTest extends TestCase
         $this->assertFalse(papertrail_wordpress_agent_ip_allowed('68.183.199.241', ['garbage']));
     }
 
+    public function test_ip_allowed_matches_ipv4_mapped_ipv6_both_ways(): void
+    {
+        $this->assertTrue(papertrail_wordpress_agent_ip_allowed('::ffff:68.183.199.241', ['68.183.199.241']));
+        $this->assertTrue(papertrail_wordpress_agent_ip_allowed('68.183.199.241', ['::ffff:68.183.199.241']));
+        $this->assertFalse(papertrail_wordpress_agent_ip_allowed('::ffff:68.183.199.24', ['68.183.199.241']));
+    }
+
+    public function test_ip_allowed_non_mapped_ipv6_compares_exactly(): void
+    {
+        // IPv4-compatible (::a.b.c.d) and NAT64 forms are not IPv4-mapped.
+        $this->assertFalse(papertrail_wordpress_agent_ip_allowed('::68.183.199.241', ['68.183.199.241']));
+        $this->assertFalse(papertrail_wordpress_agent_ip_allowed('64:ff9b::68.183.199.241', ['68.183.199.241']));
+        $this->assertTrue(papertrail_wordpress_agent_ip_allowed('2001:db8::1', ['2001:db8::1']));
+        $this->assertFalse(papertrail_wordpress_agent_ip_allowed('2001:db8::2', ['2001:db8::1']));
+    }
+
     private function storeToken(string $plain): void
     {
         $GLOBALS['papertrail_test_options']['papertrail_wordpress_agent_token'] = hash('sha256', $plain);
@@ -477,5 +493,104 @@ final class PluginUpdateTest extends TestCase
         $this->assertSame('', papertrail_wordpress_agent_offered_version($t, 'c/c.php'));
         $this->assertSame('', papertrail_wordpress_agent_offered_version($t, 'd/d.php'));
         $this->assertSame('', papertrail_wordpress_agent_offered_version(false, 'a/a.php'));
+    }
+
+    // --- Upgrade failure message ------------------------------------------------
+
+    public function test_failure_message_null_on_success(): void
+    {
+        $skin = new Papertrail_Test_Fake_Skin();
+        $this->assertNull(papertrail_wordpress_agent_upgrade_failure_message(['a/a.php' => ['destination' => 'x']], 'a/a.php', $skin));
+    }
+
+    public function test_failure_message_from_wp_error_result(): void
+    {
+        $skin = new Papertrail_Test_Fake_Skin();
+        $result = new WP_Error('boom', 'Download failed.');
+        $this->assertSame('Download failed.', papertrail_wordpress_agent_upgrade_failure_message($result, 'a/a.php', $skin));
+    }
+
+    public function test_failure_message_from_skin_errors_string(): void
+    {
+        $skin = new Papertrail_Test_Fake_Skin(['<p>Could not copy file.</p>']);
+        $skin->joined = 'Could not copy file., <b>Disk full</b>';
+        $this->assertSame(
+            'Could not copy file., Disk full',
+            papertrail_wordpress_agent_upgrade_failure_message(['a/a.php' => ['destination' => 'x']], 'a/a.php', $skin)
+        );
+    }
+
+    public function test_failure_message_from_skin_errors_array(): void
+    {
+        $skin = new Papertrail_Test_Fake_Skin(['<p>First</p>', 'Second', 'First']);
+        $skin->joined = null; // get_error_messages() returns the array.
+        $this->assertSame(
+            'First; Second',
+            papertrail_wordpress_agent_upgrade_failure_message(['a/a.php' => ['destination' => 'x']], 'a/a.php', $skin)
+        );
+    }
+
+    public function test_failure_message_from_skin_result_error(): void
+    {
+        $skin = new Papertrail_Test_Fake_Skin();
+        $skin->result = new WP_Error('skin', 'Skin failed.');
+        $this->assertSame('Skin failed.', papertrail_wordpress_agent_upgrade_failure_message(['a/a.php' => ['destination' => 'x']], 'a/a.php', $skin));
+    }
+
+    public function test_failure_message_defaults_when_every_message_is_empty(): void
+    {
+        $skin = new Papertrail_Test_Fake_Skin(['<p></p>']);
+        $skin->joined = '  <br>  ';
+        $result = new WP_Error('empty', '');
+        $message = papertrail_wordpress_agent_upgrade_failure_message($result, 'a/a.php', $skin);
+        $this->assertIsString($message);
+        $this->assertNotSame('', $message);
+        $this->assertSame('The plugin update failed without an error message.', $message);
+    }
+}
+
+/**
+ * Error store shaped like the WP_Error a WP_Ajax_Upgrader_Skin holds.
+ */
+final class Papertrail_Test_Fake_Skin_Errors
+{
+    private $messages;
+
+    public function __construct(array $messages)
+    {
+        $this->messages = $messages;
+    }
+
+    public function has_errors()
+    {
+        return $this->messages !== [];
+    }
+}
+
+/**
+ * Minimal stand-in for WP_Ajax_Upgrader_Skin: a result property, get_errors()
+ * and get_error_messages(). Core joins messages into one string; set $joined
+ * to null to return the raw array instead.
+ */
+final class Papertrail_Test_Fake_Skin
+{
+    public $result = null;
+    public $joined = '';
+    private $messages;
+
+    public function __construct(array $messages = [])
+    {
+        $this->messages = $messages;
+        $this->joined   = implode(', ', $messages);
+    }
+
+    public function get_errors()
+    {
+        return new Papertrail_Test_Fake_Skin_Errors($this->messages);
+    }
+
+    public function get_error_messages()
+    {
+        return $this->joined === null ? $this->messages : $this->joined;
     }
 }

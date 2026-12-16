@@ -96,6 +96,7 @@ $papertrail_notice        = isset($_GET['papertrail-notice']) ? sanitize_key(wp_
                     <th><?php echo esc_html__('From', 'papertrail-wordpress-agent'); ?></th>
                     <th><?php echo esc_html__('To', 'papertrail-wordpress-agent'); ?></th>
                     <th><?php echo esc_html__('Health', 'papertrail-wordpress-agent'); ?></th>
+                    <th><?php echo esc_html__('Message', 'papertrail-wordpress-agent'); ?></th>
                 </tr>
             </thead>
             <tbody>
@@ -123,6 +124,7 @@ $papertrail_notice        = isset($_GET['papertrail-notice']) ? sanitize_key(wp_
                         <td><?php echo esc_html($papertrail_cell('previous_version')); ?></td>
                         <td><?php echo esc_html($papertrail_cell('current_version')); ?></td>
                         <td><?php echo esc_html($papertrail_health); ?></td>
+                        <td><?php echo esc_html($papertrail_cell('message')); ?></td>
                     </tr>
                 <?php endforeach; ?>
             </tbody>

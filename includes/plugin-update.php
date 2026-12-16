@@ -209,16 +209,15 @@ function papertrail_wordpress_agent_allowed_ips($override)
 }
 
 /**
- * Whether $ip matches any allowed IP, comparing packed binary forms so that
- * equivalent IPv6 spellings match. Empty or invalid input never matches.
+ * Pack an IP address for comparison. An IPv4-mapped IPv6 address
+ * (::ffff:a.b.c.d) packs to the same 4 bytes as a.b.c.d.
  *
- * @param string   $ip
- * @param string[] $allowed
- * @return bool
+ * @param mixed $ip
+ * @return string|false Packed address, or false if not a valid IP.
  */
-function papertrail_wordpress_agent_ip_allowed($ip, array $allowed)
+function papertrail_wordpress_agent_pack_ip($ip)
 {
-    if ($ip === '' || filter_var($ip, FILTER_VALIDATE_IP) === false) {
+    if (! is_string($ip) || $ip === '' || filter_var($ip, FILTER_VALIDATE_IP) === false) {
         return false;
     }
 
@@ -227,11 +226,32 @@ function papertrail_wordpress_agent_ip_allowed($ip, array $allowed)
         return false;
     }
 
+    if (strlen($packed) === 16 && substr($packed, 0, 12) === str_repeat("\0", 10) . "\xff\xff") {
+        return substr($packed, 12);
+    }
+
+    return $packed;
+}
+
+/**
+ * Whether $ip matches any allowed IP, comparing packed binary forms so that
+ * equivalent IPv6 spellings match, and IPv4-mapped IPv6 addresses match their
+ * IPv4 form. Empty or invalid input never matches.
+ *
+ * @param string   $ip
+ * @param string[] $allowed
+ * @return bool
+ */
+function papertrail_wordpress_agent_ip_allowed($ip, array $allowed)
+{
+    $packed = papertrail_wordpress_agent_pack_ip($ip);
+    if ($packed === false) {
+        return false;
+    }
+
     foreach ($allowed as $candidate) {
-        if (! is_string($candidate) || filter_var($candidate, FILTER_VALIDATE_IP) === false) {
-            continue;
-        }
-        if (inet_pton($candidate) === $packed) {
+        $candidate_packed = papertrail_wordpress_agent_pack_ip($candidate);
+        if ($candidate_packed !== false && $candidate_packed === $packed) {
             return true;
         }
     }
@@ -603,7 +623,14 @@ function papertrail_wordpress_agent_update_locked($slug, $file, $min, array &$co
     // a browser redirect to reactivate it.
     $skin = new WP_Ajax_Upgrader_Skin();
     $upgrader = new Plugin_Upgrader($skin);
-    $result = $upgrader->bulk_upgrade([$file]);
+    try {
+        $result = $upgrader->bulk_upgrade([$file]);
+    } catch (Throwable $e) {
+        // bulk_upgrade() turns maintenance mode on and only turns it off at
+        // the end, so an exception would leave the site in maintenance mode.
+        $upgrader->maintenance_mode(false);
+        throw $e;
+    }
 
     $failure = papertrail_wordpress_agent_upgrade_failure_message($result, $file, $skin);
     if ($failure !== null) {
@@ -621,6 +648,13 @@ function papertrail_wordpress_agent_update_locked($slug, $file, $min, array &$co
 
     // Step 11: loopback health check.
     $health = papertrail_wordpress_agent_run_health_check();
+
+    // bulk_upgrade() ends with wp_clean_plugins_cache(true), which deletes
+    // the update_plugins transient. wp-admin rebuilds it from
+    // upgrader_process_complete (admin-filters.php), which isn't loaded over
+    // REST, so rebuild it here or /dependencies reports stale data until cron.
+    // Done after the health check so a slow wordpress.org call doesn't delay it.
+    wp_update_plugins();
 
     return papertrail_wordpress_agent_build_update_result([
         'status' => 'updated',
@@ -706,19 +740,27 @@ function papertrail_wordpress_agent_upgrade_failure_message($result, $file, $ski
     }
 
     $messages = array_map('wp_strip_all_tags', array_map('strval', $messages));
+    $messages = array_unique(array_filter($messages, 'strlen'));
 
-    return implode('; ', array_unique(array_filter($messages, 'strlen')));
+    if ($messages === []) {
+        return 'The plugin update failed without an error message.';
+    }
+
+    return implode('; ', $messages);
 }
 
 /**
- * Loopback request to the home page, 15 s timeout.
+ * Loopback request to the front-end home page, 15 s timeout. A cache-busting
+ * query argument and a no-cache header keep page caches from answering for
+ * the site.
  *
  * @return array health_result() shape.
  */
 function papertrail_wordpress_agent_run_health_check()
 {
-    $response = wp_remote_get(home_url('/'), [
+    $response = wp_remote_get(add_query_arg('papertrail_health', time(), home_url('/')), [
         'timeout' => 15,
+        'headers' => ['Cache-Control' => 'no-cache'],
         'sslverify' => apply_filters('https_local_ssl_verify', false),
     ]);
 
