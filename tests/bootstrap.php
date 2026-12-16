@@ -127,6 +127,23 @@ class WP_Error
 }
 
 /**
+ * Stand-in for core's WP_Upgrader lock: create_lock() fails while
+ * "<name>.lock" exists (no stale-lock handling; that is core's job).
+ */
+class WP_Upgrader
+{
+    public static function create_lock($lock_name, $release_timeout = null)
+    {
+        return add_option($lock_name . '.lock', time(), '', 'no');
+    }
+
+    public static function release_lock($lock_name)
+    {
+        return delete_option($lock_name . '.lock');
+    }
+}
+
+/**
  * Stand-in for WP_REST_Request. Headers are normalized the way WordPress does
  * it (lowercased, dashes to underscores) so get_header('papertrail_token') and
  * get_header('authorization') resolve regardless of input casing.

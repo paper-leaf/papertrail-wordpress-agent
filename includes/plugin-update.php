@@ -305,8 +305,14 @@ function papertrail_wordpress_agent_audit_ip_rejection(WP_REST_Request $request,
 
 // --- Lock -------------------------------------------------------------------
 
+if (! defined('PAPERTRAIL_WP_AGENT_UPDATE_LOCK_NAME')) {
+    define('PAPERTRAIL_WP_AGENT_UPDATE_LOCK_NAME', 'papertrail_wordpress_agent_update');
+}
+
+// The option core's WP_Upgrader::create_lock() writes for the name above
+// ("<name>.lock"). Kept so uninstall can delete a leftover lock.
 if (! defined('PAPERTRAIL_WP_AGENT_UPDATE_LOCK_OPTION')) {
-    define('PAPERTRAIL_WP_AGENT_UPDATE_LOCK_OPTION', 'papertrail_wordpress_agent_update_lock');
+    define('PAPERTRAIL_WP_AGENT_UPDATE_LOCK_OPTION', 'papertrail_wordpress_agent_update.lock');
 }
 
 if (! defined('PAPERTRAIL_WP_AGENT_UPDATE_LOG_OPTION')) {
@@ -314,41 +320,13 @@ if (! defined('PAPERTRAIL_WP_AGENT_UPDATE_LOG_OPTION')) {
 }
 
 /**
- * Take the update lock (10-minute TTL). An expired lock is cleared and
- * re-taken once.
- *
- * @param string $slug Slug being updated, recorded in the lock.
- * @param int    $now  Current Unix time.
- * @return bool Whether the lock was acquired.
- */
-function papertrail_wordpress_agent_acquire_update_lock(string $slug, int $now): bool
-{
-    $value = ['slug' => $slug, 'expires' => $now + 600];
-
-    if (add_option(PAPERTRAIL_WP_AGENT_UPDATE_LOCK_OPTION, $value, '', 'no')) {
-        return true;
-    }
-
-    $held = get_option(PAPERTRAIL_WP_AGENT_UPDATE_LOCK_OPTION);
-    $expires = (is_array($held) && isset($held['expires'])) ? (int) $held['expires'] : 0;
-
-    if ($expires > $now) {
-        return false;
-    }
-
-    delete_option(PAPERTRAIL_WP_AGENT_UPDATE_LOCK_OPTION);
-
-    return (bool) add_option(PAPERTRAIL_WP_AGENT_UPDATE_LOCK_OPTION, $value, '', 'no');
-}
-
-function papertrail_wordpress_agent_release_update_lock(): void
-{
-    delete_option(PAPERTRAIL_WP_AGENT_UPDATE_LOCK_OPTION);
-}
-
-/**
  * Run $fn while holding the update lock; the lock is released on every path,
  * including exceptions.
+ *
+ * Uses core's WP_Upgrader::create_lock() (INSERT IGNORE, so it is atomic, and
+ * a lock older than 600 s is treated as stale and re-taken). Callers must load
+ * wp-admin/includes/class-wp-upgrader.php first. The lock stores a timestamp,
+ * not the slug; $slug is kept for the call contract.
  *
  * @param string   $slug
  * @param callable $fn
@@ -356,7 +334,7 @@ function papertrail_wordpress_agent_release_update_lock(): void
  */
 function papertrail_wordpress_agent_with_update_lock(string $slug, callable $fn)
 {
-    if (! papertrail_wordpress_agent_acquire_update_lock($slug, time())) {
+    if (! WP_Upgrader::create_lock(PAPERTRAIL_WP_AGENT_UPDATE_LOCK_NAME, 600)) {
         return new WP_Error(
             'papertrail_update_in_progress',
             __('Another plugin update is in progress.', 'papertrail-wordpress-agent'),
@@ -367,7 +345,7 @@ function papertrail_wordpress_agent_with_update_lock(string $slug, callable $fn)
     try {
         return $fn();
     } finally {
-        papertrail_wordpress_agent_release_update_lock();
+        WP_Upgrader::release_lock(PAPERTRAIL_WP_AGENT_UPDATE_LOCK_NAME);
     }
 }
 
@@ -553,7 +531,8 @@ function papertrail_wordpress_agent_perform_update(WP_REST_Request $request, arr
         return $file;
     }
 
-    // Step 4: lock (released on every path by with_update_lock), then Steps 5-11.
+    // Step 4: lock (core's atomic upgrader lock, loaded by the require_once
+    // of class-wp-upgrader.php above; released on every path), then Steps 5-11.
     return papertrail_wordpress_agent_with_update_lock($slug, function () use ($slug, $file, $min, &$context) {
         return papertrail_wordpress_agent_update_locked($slug, $file, $min, $context);
     });

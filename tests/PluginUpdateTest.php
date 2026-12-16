@@ -5,6 +5,7 @@ use PHPUnit\Framework\TestCase;
 
 final class PluginUpdateTest extends TestCase
 {
+    private const LOCK = 'papertrail_wordpress_agent_update.lock';
     private const OWN = 'papertrail-wordpress-agent/papertrail-wordpress-agent.php';
 
     public function test_valid_slugs(): void
@@ -285,37 +286,10 @@ final class PluginUpdateTest extends TestCase
     }
     // --- Lock -----------------------------------------------------------------
 
-    public function test_lock_acquire_and_held(): void
-    {
-        $this->assertTrue(papertrail_wordpress_agent_acquire_update_lock('a', 1000));
-        $this->assertFalse(papertrail_wordpress_agent_acquire_update_lock('b', 1001));
-        $this->assertSame(['slug' => 'a', 'expires' => 1600], $GLOBALS['papertrail_test_options']['papertrail_wordpress_agent_update_lock']);
-    }
-
-    public function test_lock_still_held_just_before_expiry(): void
-    {
-        papertrail_wordpress_agent_acquire_update_lock('a', 1000);
-        $this->assertFalse(papertrail_wordpress_agent_acquire_update_lock('b', 1599));
-    }
-
-    public function test_lock_expired_is_retaken(): void
-    {
-        papertrail_wordpress_agent_acquire_update_lock('a', 1000);
-        $this->assertTrue(papertrail_wordpress_agent_acquire_update_lock('b', 1600));
-        $this->assertSame('b', $GLOBALS['papertrail_test_options']['papertrail_wordpress_agent_update_lock']['slug']);
-    }
-
-    public function test_lock_release(): void
-    {
-        papertrail_wordpress_agent_acquire_update_lock('a', 1000);
-        papertrail_wordpress_agent_release_update_lock();
-        $this->assertArrayNotHasKey('papertrail_wordpress_agent_update_lock', $GLOBALS['papertrail_test_options']);
-    }
-
     public function test_with_lock_returns_callback_result_and_releases(): void
     {
         $this->assertSame(['ok' => 1], papertrail_wordpress_agent_with_update_lock('a', function () { return ['ok' => 1]; }));
-        $this->assertArrayNotHasKey('papertrail_wordpress_agent_update_lock', $GLOBALS['papertrail_test_options']);
+        $this->assertArrayNotHasKey(self::LOCK, $GLOBALS['papertrail_test_options']);
     }
 
     public function test_with_lock_releases_after_wp_error(): void
@@ -324,7 +298,7 @@ final class PluginUpdateTest extends TestCase
             return new WP_Error('papertrail_update_failed', 'x', ['status' => 502]);
         });
         $this->assertSame('papertrail_update_failed', $r->get_error_code());
-        $this->assertArrayNotHasKey('papertrail_wordpress_agent_update_lock', $GLOBALS['papertrail_test_options']);
+        $this->assertArrayNotHasKey(self::LOCK, $GLOBALS['papertrail_test_options']);
     }
 
     public function test_with_lock_releases_after_exception(): void
@@ -337,12 +311,12 @@ final class PluginUpdateTest extends TestCase
         } catch (RuntimeException $e) {
             $this->assertSame('boom', $e->getMessage());
         }
-        $this->assertArrayNotHasKey('papertrail_wordpress_agent_update_lock', $GLOBALS['papertrail_test_options']);
+        $this->assertArrayNotHasKey(self::LOCK, $GLOBALS['papertrail_test_options']);
     }
 
     public function test_with_lock_returns_409_when_held(): void
     {
-        $this->assertTrue(papertrail_wordpress_agent_acquire_update_lock('other', time()));
+        $this->assertTrue(WP_Upgrader::create_lock('papertrail_wordpress_agent_update'));
         $ran = false;
         $r = papertrail_wordpress_agent_with_update_lock('a', function () use (&$ran) {
             $ran = true;
@@ -353,7 +327,7 @@ final class PluginUpdateTest extends TestCase
         $this->assertSame(['status' => 409], $r->get_error_data());
         $this->assertFalse($ran);
         // The other holder's lock is untouched.
-        $this->assertSame('other', $GLOBALS['papertrail_test_options']['papertrail_wordpress_agent_update_lock']['slug']);
+        $this->assertArrayHasKey(self::LOCK, $GLOBALS['papertrail_test_options']);
     }
 
     // --- Audit log ------------------------------------------------------------
