@@ -1,12 +1,13 @@
 # PaperTrail WordPress Agent
 
 A WordPress plugin that connects a site to [PaperTrail](https://paper-leaf.com),
-Paper Leaf's site-management interface. It exposes **read-only** site and plugin
-data over an authenticated REST API so PaperTrail can track versions and
-available updates across managed sites.
+Paper Leaf's site-management interface. It exposes site and plugin data over an
+authenticated REST API so PaperTrail can track versions and available updates
+across managed sites, and lets PaperTrail apply plugin **security updates** to
+one plugin at a time through a token- and IP-protected endpoint.
 
 - **Requires:** WordPress 5.6+, PHP 7.4+
-- **Version:** 1.4.0
+- **Version:** 1.5.0
 
 ## How it works
 
@@ -18,8 +19,11 @@ rewrite so PaperTrail can call them at a stable, friendly path:
 | `GET /api/v1/papertrail/agent/status` | `papertrail/v1/status` | Liveness check |
 | `GET /api/v1/papertrail/agent/overview` | `papertrail/v1/overview` | Site, PHP, WP, theme info |
 | `GET /api/v1/papertrail/agent/dependencies` | `papertrail/v1/dependencies` | Installed plugins + available updates |
+| `POST /api/v1/papertrail/agent/update-plugin` | `papertrail/v1/update-plugin` | Updates one installed plugin (see below) |
 
-Every route requires a valid token (see below). No route writes anything.
+Every route requires a valid token (see below). The three `GET` routes are
+read-only. The `POST` route updates a plugin and also requires the caller's IP to
+be allowed (see [Caller IP restriction](#caller-ip-restriction)).
 
 ### Authentication
 
@@ -41,6 +45,111 @@ and can time out on hosts that block outbound traffic. If the cache is empty the
 response includes `"stale": true`; WordPress refreshes the cache on its own
 schedule.
 
+## Updating a plugin
+
+`POST /api/v1/papertrail/agent/update-plugin` updates **one installed plugin,
+identified by slug**, to the version WordPress itself offers as its update. It
+needs the token and a request from an allowed IP.
+
+Request body (JSON):
+
+| Field | Required | Notes |
+|---|---|---|
+| `slug` | yes | Must match `^[a-z0-9][a-z0-9._-]{0,199}$` |
+| `min_version` | no | The version that fixes the CVE, compared with `version_compare`. Must match `^[0-9A-Za-z.+-]{1,50}$` |
+
+Success response (`200`):
+
+```json
+{
+  "status": "updated | already_current | no_update_available",
+  "slug": "wordfence",
+  "plugin_file": "wordfence/wordfence.php",
+  "active": true,
+  "previous_version": "7.10.0",
+  "current_version": "7.11.2",
+  "available_version": "7.11.2",
+  "min_version": "7.11.1",
+  "min_version_satisfied": true,
+  "health": { "checked": true, "ok": true, "http_status": 200, "error": null }
+}
+```
+
+`min_version_satisfied` is `null` when no `min_version` was sent. `health.checked`
+is `false` when nothing was updated.
+
+Errors use the standard WordPress REST shape (`code`, `message`, `data.status`):
+
+| Code | Status | Meaning |
+|---|---|---|
+| `papertrail_invalid_slug` | 400 | `slug` is missing or doesn't match the pattern |
+| `papertrail_invalid_min_version` | 400 | `min_version` doesn't match the pattern |
+| `papertrail_self_update_refused` | 400 | The slug is this agent; it updates itself (see [Updates](#updates)) |
+| `papertrail_plugin_not_found` | 404 | No installed plugin has that slug |
+| `papertrail_plugin_ambiguous` | 409 | More than one installed plugin matches the slug |
+| `papertrail_file_mods_disallowed` | 409 | `DISALLOW_FILE_MODS` is set, or file changes are otherwise blocked |
+| `papertrail_update_in_progress` | 409 | Another update is running (lock held, cleared after 10 minutes) |
+| `papertrail_filesystem_unavailable` | 500 | WordPress can't write files directly (it would need FTP credentials) |
+| `papertrail_update_failed` | 502 | The upgrader failed; the message carries its reasons |
+| `papertrail_ip_not_allowed` | 403 | Valid token, but the caller IP isn't allowed; `data.client_ip` is the IP the site saw |
+
+A missing or bad token gets the same `401` as every other route.
+
+Decision rules:
+
+- An offered version counts as an update only if it is newer than the installed one.
+- `min_version` given and the installed version is already at or above it:
+  `already_current`. Nothing is updated, even if a newer version is offered,
+  because this endpoint only applies security fixes.
+- No newer version offered: `no_update_available` if a `min_version` was given
+  (and isn't met), otherwise `already_current`. This is a `200`, not an error; it
+  is the common case when a CVE has no fix released yet.
+- Otherwise the plugin is updated, then a loopback request to the home page
+  (15 s timeout) checks the site still responds. A 5xx or a connection error is
+  reported as a health failure.
+
+The update refreshes WordPress's update data first, then runs
+`Plugin_Upgrader::bulk_upgrade`, so a plugin that was active stays active. While
+an active plugin's files are swapped, visitors briefly see WordPress's
+maintenance mode page. The update runs inside the request and finishes even if
+PaperTrail disconnects; if the request times out, check the result with
+`GET /dependencies`. Every attempt that passes authentication is recorded in the
+`papertrail_wordpress_agent_update_log` option (last 50) and shown on the admin
+page.
+
+### Caller IP restriction
+
+The update route only accepts callers from PaperTrail's fixed outbound IP,
+`68.183.199.241`. By default the caller is `$_SERVER['REMOTE_ADDR']`, which a
+client can't fake. Exact matches only (no CIDR ranges); IPv6 spellings of one
+address match each other. The IP check runs after the token check, so callers
+without a valid token can't tell the restriction exists.
+
+Two constants, defined in `wp-config.php`, change this:
+
+```php
+// Replace the allowed list (array, or a comma-separated string).
+define('PAPERTRAIL_WP_AGENT_ALLOWED_IPS', ['68.183.199.241', '203.0.113.7']);
+define('PAPERTRAIL_WP_AGENT_ALLOWED_IPS', '68.183.199.241, 203.0.113.7');
+
+// Sites behind a proxy: read the caller IP from this $_SERVER key instead.
+define('PAPERTRAIL_WP_AGENT_CLIENT_IP_HEADER', 'HTTP_CF_CONNECTING_IP');
+```
+
+An empty allowed list allows nothing. If the header holds a comma-separated
+list, the **last** entry is used (the one the nearest proxy added; earlier ones
+are client-supplied). If the configured header is missing or empty the request
+is rejected; it never falls back to `REMOTE_ADDR`.
+
+**Set `PAPERTRAIL_WP_AGENT_CLIENT_IP_HEADER` only when the origin server can't be
+reached except through that proxy. Otherwise anyone can send the header and fake
+the IP.**
+
+On dual-stack servers `REMOTE_ADDR` may arrive as an IPv4-mapped IPv6 address
+(`::ffff:68.183.199.241`), which is not treated as equal to the IPv4 form and is
+rejected. Add that form to `PAPERTRAIL_WP_AGENT_ALLOWED_IPS`. The `client_ip` in
+the 403 response shows exactly what the site saw.
+
 ## Admin page
 
 Under **PaperTrail Agent** in the WordPress admin a site owner can:
@@ -48,7 +157,9 @@ Under **PaperTrail Agent** in the WordPress admin a site owner can:
 - paste and save the connection token PaperTrail generated for the environment,
 - release (delete) the stored token so a new one can be applied,
 - run a "Test connection" check that confirms the agent endpoint is reachable
-  and guarded.
+  and guarded,
+- review the **Security updates from PaperTrail** table: the last 50 update
+  attempts (time, plugin, outcome, versions, health).
 
 ## Updates
 
@@ -118,6 +229,22 @@ still update from `main`, not from releases.
 - **This repository is public.** Never commit credentials, tokens, or anything
   sensitive. Earlier versions did; those credentials have been revoked. Keep
   GitHub secret-scanning **push protection** enabled on the repo as a backstop.
+- **Only a slug is accepted** by the update route. The request can't supply a
+  package URL, a version to install, or a file path; the package comes from
+  WordPress's own update data on the server.
+- **There is no local opt-in.** Every site running the agent accepts update
+  calls from an allowed IP with a valid token. PaperTrail's global per-plugin
+  allowlist is the control.
+- **There is no rollback.** If the health check fails, the failure is reported
+  and nothing is reverted.
+- **A git deploy may revert an update.** Plugins managed by git or Composer
+  aren't detected; if a later deploy overwrites the update, `/dependencies`
+  shows the regression.
+- **Premium plugins** (for example Gravity Forms) only update when the site has
+  a valid licence. Gravity Forms caches its list of available versions for up
+  to 24 hours, so a brand-new release can take up to a day to be offered.
+- The agent never updates itself through this route, and only plugins are
+  updated (not themes or core).
 - On upgrade and on uninstall the plugin deletes legacy credential options that
   older versions stored (`..._bitbucket_username`, `..._bitbucket_password`,
   `..._github_token`).

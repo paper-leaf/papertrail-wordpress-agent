@@ -8,6 +8,8 @@
 defined('ABSPATH') || exit;
 
 $papertrail_token_applied = get_option(PAPERTRAIL_WP_AGENT_TOKEN_OPTION, '') !== '';
+$papertrail_update_log    = get_option(PAPERTRAIL_WP_AGENT_UPDATE_LOG_OPTION, []);
+$papertrail_update_log    = is_array($papertrail_update_log) ? $papertrail_update_log : [];
 $papertrail_notice        = isset($_GET['papertrail-notice']) ? sanitize_key(wp_unslash($_GET['papertrail-notice'])) : '';
 ?>
 <div class="wrap">
@@ -78,5 +80,52 @@ $papertrail_notice        = isset($_GET['papertrail-notice']) ? sanitize_key(wp_
             <?php submit_button(__('Save token', 'papertrail-wordpress-agent')); ?>
         </form>
 
+    <?php endif; ?>
+
+    <h2><?php echo esc_html__('Security updates from PaperTrail', 'papertrail-wordpress-agent'); ?></h2>
+
+    <?php if (empty($papertrail_update_log)) : ?>
+        <p><?php echo esc_html__('No updates have been run.', 'papertrail-wordpress-agent'); ?></p>
+    <?php else : ?>
+        <table class="widefat striped">
+            <thead>
+                <tr>
+                    <th><?php echo esc_html__('Time', 'papertrail-wordpress-agent'); ?></th>
+                    <th><?php echo esc_html__('Plugin', 'papertrail-wordpress-agent'); ?></th>
+                    <th><?php echo esc_html__('Outcome', 'papertrail-wordpress-agent'); ?></th>
+                    <th><?php echo esc_html__('From', 'papertrail-wordpress-agent'); ?></th>
+                    <th><?php echo esc_html__('To', 'papertrail-wordpress-agent'); ?></th>
+                    <th><?php echo esc_html__('Health', 'papertrail-wordpress-agent'); ?></th>
+                </tr>
+            </thead>
+            <tbody>
+                <?php foreach ($papertrail_update_log as $papertrail_entry) : ?>
+                    <?php
+                    if (!is_array($papertrail_entry)) {
+                        continue;
+                    }
+                    $papertrail_dash   = "\u{2014}";
+                    $papertrail_cell   = static function ($key) use ($papertrail_entry, $papertrail_dash) {
+                        $value = isset($papertrail_entry[$key]) ? (string) $papertrail_entry[$key] : '';
+                        return $value === '' ? $papertrail_dash : $value;
+                    };
+                    $papertrail_health = $papertrail_dash;
+                    if (isset($papertrail_entry['health_ok']) && $papertrail_entry['health_ok'] !== null) {
+                        $papertrail_health = $papertrail_entry['health_ok']
+                            ? __('OK', 'papertrail-wordpress-agent')
+                            : __('Failed', 'papertrail-wordpress-agent');
+                    }
+                    ?>
+                    <tr>
+                        <td><?php echo esc_html($papertrail_cell('time')); ?></td>
+                        <td><?php echo esc_html($papertrail_cell('slug')); ?></td>
+                        <td><?php echo esc_html($papertrail_cell('outcome')); ?></td>
+                        <td><?php echo esc_html($papertrail_cell('previous_version')); ?></td>
+                        <td><?php echo esc_html($papertrail_cell('current_version')); ?></td>
+                        <td><?php echo esc_html($papertrail_health); ?></td>
+                    </tr>
+                <?php endforeach; ?>
+            </tbody>
+        </table>
     <?php endif; ?>
 </div>
